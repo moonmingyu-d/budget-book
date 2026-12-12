@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.firebase/
+*.log
+.DS_Store
+
+# Firebase 설정값 (각자 PC에만 보관)
+.env
+.env.*
+!.env.example
+.firebaserc
+
+# ⚠️ 실제 가계부 파일이 저장소에 올라가지 않도록 막는다
+*.xlsx
+*.xls
+*.csv
+!test/fixtures/sample-*.xlsx

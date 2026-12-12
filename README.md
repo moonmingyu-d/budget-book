@@ -29,10 +29,16 @@
    > 이 값들은 비밀번호가 아니라 '어느 Firebase 프로젝트인지' 알려주는 주소 같은 것입니다. 데이터는 보안 규칙(`firestore.rules`)이 지킵니다. 그래도 `.env.local` 은 저장소에 올라가지 않게 막아 두었습니다.
 
 ### 3. 구글 로그인 켜기
-**빌드 → Authentication → 시작하기 → Sign-in method → Google → 사용 설정** → 지원 이메일 선택 → 저장
+> Firebase 콘솔은 메뉴 이름과 위치가 자주 바뀝니다. 왼쪽 메뉴에서 못 찾겠으면 **아래 주소로 바로 들어가세요.** (`<프로젝트ID>` 자리에 1번에서 만든 프로젝트 ID를 넣기. 콘솔 주소창의 `/project/` 뒤에 있는 값)
+
+주소: `https://console.firebase.google.com/project/<프로젝트ID>/authentication`
+
+**Authentication(인증)** 화면 → **시작하기** → **Sign-in method(로그인 방법)** 탭 → **Google** → 사용 설정 → 지원 이메일 선택 → 저장
 
 ### 4. 데이터베이스 만들기
-**빌드 → Firestore Database → 데이터베이스 만들기**
+주소: `https://console.firebase.google.com/project/<프로젝트ID>/firestore`
+
+**Firestore Database** 화면 → **데이터베이스 만들기**
 - 위치: `asia-northeast3 (서울)` 추천 (나중에 바꿀 수 없음)
 - **프로덕션 모드**로 시작 (보안 규칙은 5번 배포 때 이 저장소의 규칙으로 덮어씁니다)
 

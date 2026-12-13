@@ -34,6 +34,12 @@ export async function signIn() {
 
 export const signOut = () => fbSignOut(auth)
 
+/** 등록된 사람 전체 (내역·자산에 '누구 것'을 이름으로 보여줄 때) */
+export async function listMembers(): Promise<Member[]> {
+  const snap = await getDocs(collection(db, 'members'))
+  return snap.docs.map(d => ({ email: d.id, name: String(d.data().name || d.id) }))
+}
+
 /** members/{이메일} 문서가 있는 사람만 쓸 수 있다 (Firebase 콘솔에서 직접 등록) */
 export async function getMember(user: User): Promise<Member | null> {
   if (!user.email) return null
@@ -96,12 +102,12 @@ export async function applyImport(plan: ImportPlan, member: Member, onProgress?:
   type Op = { kind: 'set'; ref: DocumentReference; data: object; merge?: boolean } | { kind: 'delete'; ref: DocumentReference }
   const ops: Op[] = []
   for (const t of plan.added) {
-    const { id, categoryOverride: _ignored, ...data } = t
+    const { id, categoryOverride: _ignored, legacyId: _legacy, ...data } = t
     ops.push({ kind: 'set', ref: doc(txCol, id), data })
   }
   for (const t of plan.updated) {
     // 뱅크샐러드 항목만 덮어쓰고, 앱에서 바꾼 카테고리(categoryOverride)는 그대로 둔다
-    const { id, categoryOverride: _ignored, ...data } = t
+    const { id, categoryOverride: _ignored, legacyId: _legacy, ...data } = t
     ops.push({ kind: 'set', ref: doc(txCol, id), data, merge: true })
   }
   if (plan.removed.length) {
@@ -162,26 +168,76 @@ export const updateMemo = (id: string, text: string) =>
 
 
 // ── 자산 ('뱅샐현황' 시트) ───────────────────────────────
-/** 업로드한 날 하루에 하나. 같은 날 다시 올리면 덮어쓴다. 쌓인 기록으로 순자산 추이를 그린다. */
+/**
+ * 사람마다 업로드한 날 하루에 하나 (문서 이름: 날짜_이메일). 같은 날 다시 올리면 덮어쓴다.
+ * 쌓인 기록으로 순자산 추이를 그린다.
+ */
 export interface Snapshot extends StatusData {
   /** 업로드한 날 (기준일) 2026-12-13 */
   date: string
   at: number
   byName: string
+  /** 누구의 뱅샐현황인지 (올린 사람 이메일). 두 사람 기능 전 기록은 없을 수 있음 */
+  owner?: string
 }
+
+export const snapshotId = (date: string, owner: string) => `${date}_${owner}`
 
 export async function saveSnapshot(data: StatusData, member: Member): Promise<string> {
   const date = todayString()
-  const snap: Snapshot = { ...data, date, at: Date.now(), byName: member.name }
-  await setDoc(doc(db, 'snapshots', date), snap)
+  const snap: Snapshot = { ...data, date, at: Date.now(), byName: member.name, owner: member.email }
+  await setDoc(doc(db, 'snapshots', snapshotId(date, member.email)), snap)
   return date
 }
 
 /** 최근 기록(최신순)을 실시간으로 받는다 */
 export function watchSnapshots(cb: (list: Snapshot[]) => void, onError: (e: Error) => void) {
   return onSnapshot(
-    query(collection(db, 'snapshots'), orderBy('date', 'desc'), limit(40)),
+    query(collection(db, 'snapshots'), orderBy('date', 'desc'), limit(80)),
     snap => cb(snap.docs.map(d => d.data() as Snapshot)),
     onError,
   )
+}
+
+// ── 두 사람 기능 전에 올린 기록에 '누구 것' 표시 (한 번만) ──────────────
+export interface OwnerMigration {
+  /** owner 가 없는 내역 */
+  txs: Tx[]
+  /** owner 가 없는 자산 기록 */
+  snapshots: (Snapshot & { id: string })[]
+  /** 마지막 업로드한 사람 이름으로 짐작한 주인 (없으면 null) */
+  guess: string | null
+}
+
+const settingsRef = () => doc(db, 'meta', 'settings')
+
+/** 아직 표시하지 않은 예전 기록을 찾는다. 이미 끝났으면 null */
+export async function findOwnerMigration(members: Member[]): Promise<OwnerMigration | null> {
+  const settings = await getDoc(settingsRef())
+  if (settings.exists() && settings.data().ownersMigrated) return null
+  const [txSnap, snapSnap, last] = await Promise.all([getDocs(txCol), getDocs(collection(db, 'snapshots')), getLastImport()])
+  const txs = txSnap.docs.map(d => ({ ...(d.data() as Omit<Tx, 'id'>), id: d.id })).filter(t => !t.owner)
+  const snapshots = snapDocs(snapSnap.docs).filter(x => !x.owner)
+  const byName = last?.byName ?? snapshots[0]?.byName
+  const guess = members.find(m => m.name === byName)?.email ?? null
+  return { txs, snapshots, guess }
+}
+
+const snapDocs = (docs: { id: string; data: () => unknown }[]) => docs.map(d => ({ ...(d.data() as Snapshot), id: d.id }))
+
+/** 예전 기록을 owner 것으로 표시. 자산 기록은 '날짜_이메일' 이름으로 옮긴다. */
+export async function applyOwnerMigration(m: OwnerMigration, owner: string) {
+  const ops: ((b: ReturnType<typeof writeBatch>) => void)[] = []
+  for (const t of m.txs) ops.push(b => b.update(doc(txCol, t.id), { owner }))
+  for (const x of m.snapshots) {
+    const { id, ...data } = x
+    ops.push(b => b.set(doc(db, 'snapshots', snapshotId(data.date, owner)), { ...data, owner }))
+    ops.push(b => b.delete(doc(db, 'snapshots', id)))
+  }
+  ops.push(b => b.set(settingsRef(), { ownersMigrated: true }, { merge: true }))
+  for (let i = 0; i < ops.length; i += 450) {
+    const batch = writeBatch(db)
+    ops.slice(i, i + 450).forEach(op => op(batch))
+    await batch.commit()
+  }
 }

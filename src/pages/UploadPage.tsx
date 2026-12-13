@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { applyImport, fetchDateRange, getLastImport, memosOf, saveSnapshot, type LastImport } from '../data'
+import { useOwners } from '../components/Owners'
+import { applyImport, applyOwnerMigration, fetchDateRange, findOwnerMigration, getLastImport, memosOf, saveSnapshot, type LastImport, type OwnerMigration } from '../data'
 import { LedgerFormatError } from '../lib/banksalad'
 import { dayLabel } from '../lib/dates'
 import { planImport, type ImportPlan } from '../lib/diff'
@@ -16,7 +17,7 @@ type Step =
   | { kind: 'idle' }
   | { kind: 'password'; bytes: Uint8Array; name: string; wrong?: boolean }
   | { kind: 'reading'; name: string }
-  | { kind: 'preview'; name: string; plan: ImportPlan; skipped: number; removedMemoCount: number; status: StatusResult }
+  | { kind: 'preview'; name: string; plan: ImportPlan; skipped: number; removedMemoCount: number; sameAsOther: number; status: StatusResult; txs: Tx[]; existing: Tx[]; mig: OwnerMigration | null; migOwner: string }
   | { kind: 'saving'; done: number; total: number }
   | { kind: 'done'; plan: ImportPlan; assetDate: string | null }
   | { kind: 'error'; message: string }
@@ -27,6 +28,7 @@ export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDa
   const [last, setLast] = useState<LastImport | null>(null)
   const [showRemoved, setShowRemoved] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+  const { members } = useOwners()
 
   useEffect(() => { getLastImport().then(setLast).catch(() => {}) }, [step.kind === 'done'])
 
@@ -46,13 +48,13 @@ export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDa
   async function parse(bytes: Uint8Array, pw: string, name: string) {
     setStep({ kind: 'reading', name })
     try {
-      const { ledger: { txs, skipped }, status } = await readWorkbook(bytes, pw, read)
+      const { ledger: { txs, skipped }, status } = await readWorkbook(bytes, pw, read, me.email)
       if (txs.length === 0) throw new LedgerFormatError('가계부 내역이 비어 있어요.')
       const dates = txs.map(t => t.date).sort()
-      const existing = await fetchDateRange(dates[0], dates[dates.length - 1])
-      const plan = planImport(existing, txs)
-      const removedMemoCount = plan.removed.length ? (await memosOf(plan.removed.map(t => t.id))).length : 0
-      setStep({ kind: 'preview', name, plan, skipped: skipped.length, removedMemoCount, status })
+      const [existing, mig] = await Promise.all([fetchDateRange(dates[0], dates[dates.length - 1]), findOwnerMigration(members)])
+      const migOwner = mig?.guess ?? me.email
+      const { plan, removedMemoCount, sameAsOther } = await makePlan(existing, txs, mig ? migOwner : null)
+      setStep({ kind: 'preview', name, plan, skipped: skipped.length, removedMemoCount, sameAsOther, status, txs, existing, mig, migOwner })
     } catch (e) {
       if (e instanceof WrongPasswordError || e instanceof PasswordRequiredError) setStep({ kind: 'password', bytes, name, wrong: e instanceof WrongPasswordError })
       else if (e instanceof LedgerFormatError) setStep({ kind: 'error', message: e.message })
@@ -62,9 +64,31 @@ export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDa
     }
   }
 
-  async function save(plan: ImportPlan, status: StatusResult) {
+  /**
+   * 내 내역끼리만 비교한다 (상대방 내역은 '삭제 예정'에 들어가지 않게).
+   * legacyOwner: 아직 '누구 것' 표시가 없는 예전 내역의 주인
+   */
+  async function makePlan(existing: Tx[], txs: Tx[], legacyOwner: string | null) {
+    const mine = existing.filter(t => (t.owner ?? legacyOwner) === me.email)
+    const plan = planImport(mine, txs)
+    const removedMemoCount = plan.removed.length ? (await memosOf(plan.removed.map(t => t.id))).length : 0
+    // 상대방 파일을 잘못 올렸는지: 날짜·시간·금액·결제수단이 상대방 내역과 똑같은 게 많으면 알려준다
+    const key = (t: Tx) => `${t.date}|${t.time}|${t.amount}|${t.payment}`
+    const others = new Set(existing.filter(t => (t.owner ?? legacyOwner) !== me.email).map(key))
+    const same = txs.filter(t => others.has(key(t))).length
+    return { plan, removedMemoCount, sameAsOther: same >= 3 && same * 2 >= txs.length ? same : 0 }
+  }
+
+  async function changeMigOwner(owner: string) {
+    if (step.kind !== 'preview') return
+    const next = await makePlan(step.existing, step.txs, owner)
+    setStep({ ...step, ...next, migOwner: owner })
+  }
+
+  async function save(plan: ImportPlan, status: StatusResult, mig: OwnerMigration | null, migOwner: string) {
     setStep({ kind: 'saving', done: 0, total: 1 })
     try {
+      if (mig) await applyOwnerMigration(mig, migOwner)
       if (changes(plan) > 0) await applyImport(plan, me, (done, total) => setStep({ kind: 'saving', done, total }))
       const assetDate = status.data ? await saveSnapshot(status.data, me) : null
       setStep({ kind: 'done', plan, assetDate })
@@ -104,6 +128,8 @@ export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDa
           <div className="file">📄 {step.name}</div>
           <div className="card" style={{ marginTop: 10 }}>
             <h3>미리보기 · {step.plan.range.from} ~ {step.plan.range.to}</h3>
+            {step.sameAsOther > 0 && <div className="error">⚠️ 상대방 내역과 똑같은 내역이 {step.sameAsOther}건이에요. 혹시 상대방의 엑셀을 올린 건 아닌지 확인해 주세요. 내 파일이 아니면 '취소'를 눌러 주세요.</div>}
+            {members.length > 1 && <div className="note" style={{ marginTop: -4 }}><b>{me.name}</b> 님의 뱅크샐러드 파일로 저장해요. 바뀐 내역·삭제 예정은 {me.name} 님 내역끼리만 비교해요.</div>}
             <div className="stat"><span>새 내역</span><b className="acc">{step.plan.added.length}건</b></div>
             <div className="stat"><span>바뀐 내역 (카테고리·내용·뱅샐 메모)</span><b>{step.plan.updated.length}건</b></div>
             <div className="stat">
@@ -122,9 +148,21 @@ export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDa
             )}
             {step.skipped > 0 && <div className="note">읽지 못한 줄 {step.skipped}개는 건너뛰었어요.</div>}
           </div>
-          <AssetPreview status={step.status} />
+          <AssetPreview status={step.status} who={members.length > 1 ? me.name : ''} />
+          {step.mig && (step.mig.txs.length > 0 || step.mig.snapshots.length > 0) && (
+            <div className="card">
+              <h3>처음 한 번만: 예전 기록 주인 표시</h3>
+              <div className="note" style={{ margin: 0 }}>
+                두 사람이 각자 올리기 전에 저장된 가계부 내역 {step.mig.txs.length}건과 자산 기록 {step.mig.snapshots.length}건을 아래 사람 것으로 표시해요.
+              </div>
+              <select className="input" value={step.migOwner} onChange={e => changeMigOwner(e.target.value)} aria-label="예전 기록 주인">
+                {members.map(m => <option key={m.email} value={m.email}>{m.name}</option>)}
+              </select>
+              {!step.mig.guess && <div className="error">누가 올렸던 기록인지 알 수 없어요. 맞는 사람을 골라 주세요.</div>}
+            </div>
+          )}
           {changes(step.plan) > 0 || step.status.data
-            ? <button className="btn" onClick={() => save(step.plan, step.status)}>
+            ? <button className="btn" onClick={() => save(step.plan, step.status, step.mig, step.migOwner)}>
                 {[step.plan.added.length && `${step.plan.added.length}건 추가`, step.plan.updated.length && `${step.plan.updated.length}건 수정`, step.plan.removed.length && `${step.plan.removed.length}건 삭제`, step.status.data && (changes(step.plan) ? '자산 저장' : '자산 현황 저장')].filter(Boolean).join(' · ')}
               </button>
             : <div className="card center">바뀐 내용이 없어요. 이미 최신 상태예요.</div>}
@@ -154,11 +192,11 @@ export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDa
 }
 
 /** '뱅샐현황'에서 읽은 내용. 처음 올릴 때 엑셀과 숫자가 같은지 확인하는 용도. */
-function AssetPreview({ status }: { status: StatusResult }) {
+function AssetPreview({ status, who }: { status: StatusResult; who: string }) {
   const d = status.data
   return (
     <div className="card asset-preview">
-      <h3>자산 현황 ('뱅샐현황' 시트)</h3>
+      <h3>{who ? `${who} 님 ` : ''}자산 현황 ('뱅샐현황' 시트)</h3>
       {d && (
         <>
           <div className="stat"><span>순자산</span><b>{manwon(d.netWorth)}원</b></div>

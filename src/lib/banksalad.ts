@@ -68,7 +68,7 @@ export interface ParseResult {
  * '가계부 내역' 시트의 2차원 배열을 Tx 목록으로 바꾼다.
  * 첫 줄(또는 '날짜'·'금액'이 있는 첫 줄)을 머리글로 본다.
  */
-export function parseLedger(rows: Cell[][]): ParseResult {
+export function parseLedger(rows: Cell[][], owner?: string): ParseResult {
   const headerIdx = rows.findIndex(r => r && r.some(c => text(c) === '날짜') && r.some(c => text(c) === '금액'))
   if (headerIdx < 0) throw new LedgerFormatError(`'${LEDGER_SHEET}' 시트에서 '날짜', '금액' 머리글을 찾지 못했어요.`)
   const header = rows[headerIdx].map(text)
@@ -101,15 +101,18 @@ export function parseLedger(rows: Cell[][]): ParseResult {
       bsMemo: text(get(r, '메모')),
     })
   })
-  return { txs: assignIds(txs), skipped }
+  return { txs: assignIds(txs, owner), skipped }
 }
 
 /**
  * 날짜·시간·금액·결제수단이 같으면 같은 내역으로 본다.
  * (뱅크샐러드에서 카테고리·내용·메모를 고쳐도 같은 내역으로 인식되게 하려고 이 네 가지만 쓴다)
  * 한 파일 안에 네 가지가 모두 같은 내역이 여러 건이면 순번(#0, #1…)으로 구분한다.
+ *
+ * owner(올린 사람 이메일)를 주면 고유 번호에 섞어서, 두 사람의 내역이 우연히 같아도 겹치지 않게 한다.
+ * 이때 예전 방식 번호도 legacyId 로 같이 붙여 둔다 (두 사람 기능 전에 저장된 내역 찾기용).
  */
-export function assignIds(txs: Omit<Tx, 'id'>[]): Tx[] {
+export function assignIds(txs: Omit<Tx, 'id'>[], owner?: string): Tx[] {
   const groups = new Map<string, Omit<Tx, 'id'>[]>()
   for (const t of txs) {
     const base = `${t.date}|${t.time}|${t.amount}|${t.payment}`
@@ -122,7 +125,11 @@ export function assignIds(txs: Omit<Tx, 'id'>[]): Tx[] {
     // 파일마다 순서가 달라도 같은 번호가 붙도록 정렬
     g.sort((a, b) => (a.content + a.type).localeCompare(b.content + b.type))
     g.forEach((t, n) => {
-      out.push({ ...t, id: `${t.date.replace(/-/g, '')}-${t.time.replace(':', '')}-${hash(`${base}#${n}`)}` })
+      const prefix = `${t.date.replace(/-/g, '')}-${t.time.replace(':', '')}-`
+      const legacy = prefix + hash(`${base}#${n}`)
+      out.push(owner
+        ? { ...t, owner, id: prefix + hash(`${base}#${n}|${owner}`), legacyId: legacy }
+        : { ...t, id: legacy })
     })
   }
   return out.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time))

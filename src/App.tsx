@@ -2,7 +2,8 @@ import { onAuthStateChanged, type User } from 'firebase/auth'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { TxSheet } from './components/TxSheet'
 import { Icon, type IconName } from './components/Icon'
-import { getLastImport, getMember, signIn, signOut, watchMemos, watchMonth } from './data'
+import { getLastImport, getMember, listMembers, signIn, signOut, watchMemos, watchMonth } from './data'
+import { OwnersContext, type Owners } from './components/Owners'
 import { auth, configured } from './firebase'
 import { addMonths, monthLabel, todayString } from './lib/dates'
 import { categoryChoices } from './lib/stats'
@@ -77,13 +78,22 @@ function Main({ me }: { me: Member }) {
   const [selectedDay, setSelectedDay] = useState<string | null>(null)
   const [openCategory, setOpenCategory] = useState<string | null>(null)
   const [filter, setFilter] = useState<ListFilter>({ q: '', type: '', category: '' })
+  const [members, setMembers] = useState<Member[]>([me])
+  const [lastBy, setLastBy] = useState<string | null>(null)
+  /** 가계부를 누구 것만 볼지 ('' = 둘 다) */
+  const [who, setWho] = useState('')
 
   // 이번 달 내역이 아직 없으면 마지막으로 올린 달부터 보여준다
   useEffect(() => {
     getLastImport().then(l => {
+      setLastBy(l?.byName ?? null)
       if (l?.to && l.to.slice(0, 7) < thisMonth) setMonth(l.to.slice(0, 7))
     }).catch(() => {})
   }, [thisMonth])
+  useEffect(() => { listMembers().then(setMembers).catch(() => {}) }, [])
+  const owners = useMemo<Owners>(() => ({ members, me, legacy: members.find(m => m.name === lastBy)?.email ?? null }), [members, me, lastBy])
+  /** owner 가 없는 예전 내역은 마지막으로 올린 사람 것으로 본다 */
+  const ownerOf = (t: Tx) => t.owner ?? owners.legacy ?? ''
 
   // 최근 6개월치를 실시간으로 지켜본다 (요약 화면의 월별 추이용)
   const windowMonths = useMemo(() => Array.from({ length: 6 }, (_, i) => addMonths(month, i - 5)), [month])
@@ -103,8 +113,8 @@ function Main({ me }: { me: Member }) {
   useEffect(() => watchMemos(month, setMemos, () => setError('메모를 불러오지 못했어요.')), [month])
 
   const loaded = live.has(month)
-  const monthTxs = useMemo(() => live.get(month) ?? [], [live, month])
-  const windowTxs = useMemo(() => windowMonths.flatMap(m => live.get(m) ?? []), [windowMonths, live])
+  const monthTxs = useMemo(() => (live.get(month) ?? []).filter(t => !who || ownerOf(t) === who), [live, month, who, owners])
+  const windowTxs = useMemo(() => windowMonths.flatMap(m => live.get(m) ?? []).filter(t => !who || ownerOf(t) === who), [windowMonths, live, who, owners])
 
   // 열려 있는 내역은 실시간 목록에서 찾는다 → 상대방이 지우면 창이 저절로 닫힌다
   const openTx = useMemo(() => {
@@ -128,7 +138,9 @@ function Main({ me }: { me: Member }) {
   // 달력은 내역이 없는 달에도 그대로 보여준다 (밀어서 다른 달로 갈 수 있게)
   const empty = loaded && monthTxs.length === 0 && !noMonth && tab !== 'calendar'
 
+  const showWho = owners.members.length > 1 && !noMonth
   return (
+    <OwnersContext.Provider value={owners}>
     <div className="app">
       <header className="top">
         <div className="t">
@@ -147,6 +159,13 @@ function Main({ me }: { me: Member }) {
 
       <main className="body">
         {error && <div className="error card">{error}</div>}
+        {showWho && (
+          <div className="chips who-filter" role="group" aria-label="누구 내역">
+            {[{ email: '', name: '둘 다' }, ...owners.members].map(m => (
+              <button key={m.email || 'all'} className={who === m.email ? 'chip on' : 'chip'} onClick={() => setWho(m.email)}>{m.name}</button>
+            ))}
+          </div>
+        )}
         {!loaded && !noMonth && tab !== 'calendar' && <div className="empty">불러오는 중…</div>}
         {empty && (
           <div className="empty">
@@ -176,5 +195,6 @@ function Main({ me }: { me: Member }) {
 
       {openTx && <TxSheet tx={openTx} memos={openMemos} me={me} choices={choices} onClose={() => setOpenId(null)} />}
     </div>
+    </OwnersContext.Provider>
   )
 }

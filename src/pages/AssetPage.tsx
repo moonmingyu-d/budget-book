@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
+import { OwnerTag, useOwners } from '../components/Owners'
 import { watchSnapshots, type Snapshot } from '../data'
 import { manwon, short, won } from '../lib/format'
-import { investRate, totalsOf, type AssetItem } from '../lib/status'
+import { investRate, totalsOf } from '../lib/status'
 
 type View = 'overview' | 'invest' | 'debt'
 const VIEWS: { id: View; label: string }[] = [
@@ -10,18 +11,33 @@ const VIEWS: { id: View; label: string }[] = [
   { id: 'debt', label: '대출·보험' },
 ]
 
-/** '뱅샐현황' 시트에서 읽은 자산·투자·대출·보험. 가장 최근 업로드 기준. */
+/** 한 사람의 가장 최근 기록 */
+interface Part { owner: string; name: string; s: Snapshot }
+
+/**
+ * '뱅샐현황' 시트에서 읽은 자산·투자·대출·보험.
+ * 두 사람이 각자 올리면 '우리집'은 각자의 가장 최근 기록을 더해서 보여준다.
+ */
 export function AssetPage({ onUpload }: { onUpload: () => void }) {
+  const { members, ownerOf, nameOf } = useOwners()
   const [list, setList] = useState<Snapshot[] | null>(null)
   const [error, setError] = useState('')
   const [view, setView] = useState<View>('overview')
+  /** '' = 우리집 (둘 다) */
+  const [scope, setScope] = useState('')
 
   useEffect(() => watchSnapshots(setList, () => setError('자산 정보를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.')), [])
 
+  // 기록이 있는 사람 (등록 순서대로)
+  const people = useMemo(() => {
+    const has = new Set((list ?? []).map(ownerOf))
+    const ordered = members.map(m => m.email).filter(e => has.has(e))
+    return [...ordered, ...[...has].filter(e => !ordered.includes(e))]
+  }, [list, members, ownerOf])
+
   if (error) return <div className="error card">{error}</div>
   if (!list) return <div className="empty">불러오는 중…</div>
-  const s = list[0]
-  if (!s) {
+  if (list.length === 0) {
     return (
       <div className="empty">
         아직 자산 정보가 없어요.<br />
@@ -31,17 +47,36 @@ export function AssetPage({ onUpload }: { onUpload: () => void }) {
     )
   }
 
+  const selected = scope && people.includes(scope) ? [scope] : people
+  const records = list.filter(s => selected.includes(ownerOf(s)))
+  // list 는 최신순 → 사람마다 처음 나오는 게 가장 최근 기록
+  const parts: Part[] = selected.map(o => {
+    const s = records.find(x => ownerOf(x) === o)!
+    return { owner: o, name: nameOf(o) || s.byName, s }
+  })
+
   return (
     <>
-      <div className="asof">{s.date} 기준 · {s.byName} 업로드</div>
+      {people.length > 1 && (
+        <div className="chips who-filter" role="group" aria-label="누구 자산">
+          {['', ...people].map(o => (
+            <button key={o || 'all'} className={scope === o ? 'chip on' : 'chip'} onClick={() => setScope(o)}>{o ? nameOf(o) || o : '우리집'}</button>
+          ))}
+        </div>
+      )}
+      <div className="asof">
+        {parts.length === 1
+          ? `${parts[0].s.date} 기준 · ${parts[0].s.byName} 업로드`
+          : `${parts.map(p => `${p.name} ${p.s.date}`).join(' · ')} 기준`}
+      </div>
       <div className="seg" role="tablist">
         {VIEWS.map(v => (
           <button key={v.id} role="tab" aria-selected={view === v.id} className={view === v.id ? 'on' : ''} onClick={() => setView(v.id)}>{v.label}</button>
         ))}
       </div>
-      {view === 'overview' && <Overview s={s} list={list} />}
-      {view === 'invest' && <Invest s={s} />}
-      {view === 'debt' && <DebtInsurance s={s} />}
+      {view === 'overview' && <Overview parts={parts} records={records} />}
+      {view === 'invest' && <Invest parts={parts} />}
+      {view === 'debt' && <DebtInsurance parts={parts} />}
     </>
   )
 }
@@ -51,47 +86,58 @@ const share = (r: number) => (r > 0 && r < 0.005 ? '1% 미만' : `${Math.round(r
 const pct = (r: number) => `${r > 0 ? '+' : ''}${r.toFixed(Math.abs(r) < 10 ? 2 : 1)}%`
 /** 한국 증권 앱처럼 오르면 빨강, 내리면 파랑 */
 const updown = (n: number) => (n > 0 ? 'up' : n < 0 ? 'down' : '')
+const sumOf = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((t, x) => t + f(x), 0)
 
-function Overview({ s, list }: { s: Snapshot; list: Snapshot[] }) {
+function Overview({ parts, records }: { parts: Part[]; records: Snapshot[] }) {
+  const { ownerOf } = useOwners()
   const [open, setOpen] = useState<string | null>(null)
+  const many = parts.length > 1
 
-  // 달마다 가장 늦은 기록 하나씩, 최근 6개월
+  const now = {
+    totalAssets: sumOf(parts, p => totalsOf(p.s).totalAssets),
+    totalDebts: sumOf(parts, p => totalsOf(p.s).totalDebts),
+    netWorth: sumOf(parts, p => totalsOf(p.s).netWorth),
+  }
+
+  // 순자산 추이: 기록이 있는 달마다, 사람별로 그 달까지의 가장 최근 기록을 더한다 (최근 6개월)
   const trend = useMemo(() => {
-    const seen = new Set<string>()
-    const out: Snapshot[] = []
-    for (const x of list) {
-      const m = x.date.slice(0, 7)
-      if (seen.has(m)) continue
-      seen.add(m)
-      out.push(x)
-    }
-    return out.slice(0, 6).reverse()
-  }, [list])
-  const prev = list.find(x => x.date.slice(0, 7) < s.date.slice(0, 7))
-  const now = totalsOf(s)
-  const net = (x: Snapshot) => totalsOf(x).netWorth
-  const delta = prev ? now.netWorth - net(prev) : 0
-  const max = Math.max(1, ...trend.map(t => Math.abs(net(t))))
+    const months = [...new Set(records.map(r => r.date.slice(0, 7)))].sort().slice(-6)
+    return months.map(m => ({
+      m,
+      net: sumOf(parts, p => {
+        const r = records.find(x => ownerOf(x) === p.owner && x.date.slice(0, 7) <= m)
+        return r ? totalsOf(r).netWorth : 0
+      }),
+    }))
+  }, [records, parts, ownerOf])
+  const prev = trend.length > 1 ? trend[trend.length - 2] : null
+  const delta = prev ? now.netWorth - prev.net : 0
+  const max = Math.max(1, ...trend.map(t => Math.abs(t.net)))
 
+  const items = parts.flatMap(p => p.s.assets.map(a => ({ ...a, owner: p.owner })))
   const groups = useMemo(() => {
-    const m = new Map<string, AssetItem[]>()
-    for (const a of s.assets) m.set(a.group, [...(m.get(a.group) ?? []), a])
-    return [...m].map(([name, items]) => ({ name, items, amount: items.reduce((t, a) => t + a.amount, 0) }))
+    const m = new Map<string, typeof items>()
+    for (const a of items) m.set(a.group, [...(m.get(a.group) ?? []), a])
+    return [...m].map(([name, list]) => ({ name, items: list, amount: sumOf(list, a => a.amount) }))
       .filter(g => g.amount > 0)
       .sort((a, b) => b.amount - a.amount)
-  }, [s])
-  const positive = groups.reduce((t, g) => t + g.amount, 0) || 1
+  }, [items])
+  const positive = sumOf(groups, g => g.amount) || 1
+  const debts = parts.flatMap(p => p.s.debts.map(d => ({ ...d, owner: p.owner })))
 
   return (
     <>
       <div className="card">
-        <div className="k-label">순자산 (자산 − 부채)</div>
+        <div className="k-label">{many ? '우리집 순자산 (두 사람 합계)' : '순자산 (자산 − 부채)'}</div>
         <div className="net">{manwon(now.netWorth)}원</div>
         <div className="kv"><span>총자산</span><b>{manwon(now.totalAssets)}</b></div>
         <div className="kv"><span>총부채</span><b className="out">{manwon(now.totalDebts)}</b></div>
+        {many && parts.map(p => (
+          <div key={p.owner} className="kv"><span>└ {p.name} 순자산</span><span>{manwon(totalsOf(p.s).netWorth)}</span></div>
+        ))}
         {prev && (
           <div className="delta">
-            지난 기록({Number(prev.date.slice(5, 7))}월)보다 {delta === 0 ? '같음' : <b className={delta > 0 ? 'in' : 'out'}>{delta > 0 ? '▲' : '▼'} {manwon(Math.abs(delta))}</b>}
+            지난 기록({Number(prev.m.slice(5))}월)보다 {delta === 0 ? '같음' : <b className={delta > 0 ? 'in' : 'out'}>{delta > 0 ? '▲' : '▼'} {manwon(Math.abs(delta))}</b>}
           </div>
         )}
       </div>
@@ -102,11 +148,11 @@ function Overview({ s, list }: { s: Snapshot; list: Snapshot[] }) {
           ? <div className="empty-small">다음 달에 엑셀을 올리면 추이가 그려져요.</div>
           : (
             <div className="chart">
-              {trend.map(t => (
-                <div key={t.date} className="col-bar" title={`${t.date} · ${won(net(t))}원`}>
-                  <span className="val">{short(net(t))}</span>
-                  <div className={`b${t.date === s.date ? ' cur' : ''}${net(t) < 0 ? ' neg' : ''}`} style={{ height: `${(Math.abs(net(t)) / max) * 100}%` }} />
-                  <span className="lbl">{Number(t.date.slice(5, 7))}월</span>
+              {trend.map((t, i) => (
+                <div key={t.m} className="col-bar" title={`${t.m} · ${won(t.net)}원`}>
+                  <span className="val">{short(t.net)}</span>
+                  <div className={`b${i === trend.length - 1 ? ' cur' : ''}${t.net < 0 ? ' neg' : ''}`} style={{ height: `${(Math.abs(t.net) / max) * 100}%` }} />
+                  <span className="lbl">{Number(t.m.slice(5))}월</span>
                 </div>
               ))}
             </div>
@@ -129,7 +175,7 @@ function Overview({ s, list }: { s: Snapshot; list: Snapshot[] }) {
               {open === g.name && (
                 <div className="sub">
                   {shown.map((a, i) => (
-                    <div key={i} className="sub-row"><span className="ellipsis">{a.name}</span><span className="a">{won(a.amount)}</span></div>
+                    <div key={i} className="sub-row"><span className="ellipsis">{many && <OwnerTag owner={a.owner} />}{a.name}</span><span className="a">{won(a.amount)}</span></div>
                   ))}
                   {zero > 0 && <div className="sub-hd">0원 항목 {zero}개는 숨겼어요</div>}
                 </div>
@@ -139,12 +185,12 @@ function Overview({ s, list }: { s: Snapshot; list: Snapshot[] }) {
         })}
       </div>
 
-      {s.debts.length > 0 && (
+      {debts.length > 0 && (
         <div className="card">
           <h3>부채</h3>
-          {s.debts.map((d, i) => (
+          {debts.map((d, i) => (
             <div key={i} className="item-row">
-              <span className="ellipsis">{d.name}<small>{d.group}</small></span>
+              <span className="ellipsis">{d.name}<small>{many && <OwnerTag owner={d.owner} />}{d.group}</small></span>
               <b className="out">{manwon(d.amount)}</b>
             </div>
           ))}
@@ -154,33 +200,48 @@ function Overview({ s, list }: { s: Snapshot; list: Snapshot[] }) {
   )
 }
 
-function Invest({ s }: { s: Snapshot }) {
-  const items = s.investments.map(x => ({ ...x, rate: investRate(x) })).sort((a, b) => b.value - a.value)
-  if (items.length === 0) return <div className="empty">뱅크샐러드에 연결된 투자 상품이 없어요.</div>
-  const value = items.reduce((t, x) => t + x.value, 0)
-  const principal = items.reduce((t, x) => t + x.principal, 0)
-  const gain = value - principal
+/** 투자는 종목이 섞이지 않게 사람별로 따로 보여준다 */
+function Invest({ parts }: { parts: Part[] }) {
+  const many = parts.length > 1
+  if (parts.every(p => p.s.investments.length === 0)) return <div className="empty">뱅크샐러드에 연결된 투자 상품이 없어요.</div>
   return (
     <>
-      <div className="card">
-        <div className="kpi">
-          <div><div className="k">평가금액</div><div className="v">{manwon(value)}</div></div>
-          <div><div className="k">투자원금</div><div className="v muted">{manwon(principal)}</div></div>
-          <div className="big">
-            <div className="k">총 수익</div>
-            <div className={`v ${updown(gain)}`}>{gain > 0 ? '+' : ''}{manwon(gain)}{principal > 0 && ` (${pct((gain / principal) * 100)})`}</div>
-          </div>
-        </div>
-      </div>
-      <div className="card">
-        <h3>종목 (평가금액 큰 순)</h3>
-        {items.map((x, i) => (
-          <div key={i} className="item-row">
-            <span className="ellipsis">{x.name}<small>{[x.company, `원금 ${manwon(x.principal)}`].filter(Boolean).join(' · ')}</small></span>
-            <span className="right"><b>{manwon(x.value)}</b>{x.rate != null && <small className={updown(x.rate)}>{pct(x.rate)}</small>}</span>
-          </div>
-        ))}
-      </div>
+      {parts.map(p => {
+        const items = p.s.investments.map(x => ({ ...x, rate: investRate(x) })).sort((a, b) => b.value - a.value)
+        const value = sumOf(items, x => x.value)
+        const principal = sumOf(items, x => x.principal)
+        const gain = value - principal
+        return (
+          <section key={p.owner}>
+            {many && <div className="person">{p.name} 투자</div>}
+            {items.length === 0
+              ? <div className="card empty-small">연결된 투자 상품이 없어요.</div>
+              : (
+                <>
+                  <div className="card">
+                    <div className="kpi">
+                      <div><div className="k">평가금액</div><div className="v">{manwon(value)}</div></div>
+                      <div><div className="k">투자원금</div><div className="v muted">{manwon(principal)}</div></div>
+                      <div className="big">
+                        <div className="k">총 수익</div>
+                        <div className={`v ${updown(gain)}`}>{gain > 0 ? '+' : ''}{manwon(gain)}{principal > 0 && ` (${pct((gain / principal) * 100)})`}</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="card">
+                    <h3>종목 (평가금액 큰 순)</h3>
+                    {items.map((x, i) => (
+                      <div key={i} className="item-row">
+                        <span className="ellipsis">{x.name}<small>{[x.company, `원금 ${manwon(x.principal)}`].filter(Boolean).join(' · ')}</small></span>
+                        <span className="right"><b>{manwon(x.value)}</b>{x.rate != null && <small className={updown(x.rate)}>{pct(x.rate)}</small>}</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+          </section>
+        )
+      })}
       <div className="note">· 오르면 빨강, 내리면 파랑으로 표시해요 (증권 앱과 같아요).<br />· 뱅크샐러드에 연결된 계좌 기준이에요.</div>
     </>
   )
@@ -202,25 +263,31 @@ function remaining(from: string, to: string): string {
   return `${y ? `${y}년 ` : ''}${m ? `${m}개월 ` : ''}남음`
 }
 
-function DebtInsurance({ s }: { s: Snapshot }) {
+function DebtInsurance({ parts }: { parts: Part[] }) {
+  const many = parts.length > 1
+  const scores = parts.filter(p => p.s.creditScore != null)
+  const loans = parts.flatMap(p => p.s.loans.map(l => ({ ...l, owner: p.owner, date: p.s.date })))
+  const insurance = parts.flatMap(p => p.s.insurance.map(x => ({ ...x, owner: p.owner })))
   return (
     <>
-      {s.creditScore != null && (
-        <div className="card kv-card">
-          <span>신용점수 (KCB)</span><b>{s.creditScore}점</b>
+      {scores.length > 0 && (
+        <div className="card">
+          {scores.map(p => (
+            <div key={p.owner} className="kv-card"><span>{many ? `${p.name} 신용점수 (KCB)` : '신용점수 (KCB)'}</span><b>{p.s.creditScore}점</b></div>
+          ))}
         </div>
       )}
 
       <div className="card">
         <h3>대출</h3>
-        {s.loans.length === 0 && <div className="empty-small">대출이 없어요.</div>}
-        {s.loans.map((l, i) => {
+        {loans.length === 0 && <div className="empty-small">대출이 없어요.</div>}
+        {loans.map((l, i) => {
           const paid = Math.max(0, l.principal - l.balance)
           const ratio = l.principal > 0 ? paid / l.principal : 0
           return (
             <div key={i} className="loan">
               <div className="loan-name">{l.name}</div>
-              <div className="l2">{[l.company, l.kind].filter(Boolean).join(' · ')}</div>
+              <div className="l2">{many && <OwnerTag owner={l.owner} />}{[l.company, l.kind].filter(Boolean).join(' · ')}</div>
               <div className="kv"><span>남은 금액</span><b className="out">{won(l.balance)}원</b></div>
               {l.principal > 0 && (
                 <>
@@ -230,7 +297,7 @@ function DebtInsurance({ s }: { s: Snapshot }) {
                 </>
               )}
               {l.rate != null && <div className="kv"><span>금리</span><span>연 {l.rate}%</span></div>}
-              {l.end && <div className="kv"><span>만기</span><span>{l.end} · {remaining(s.date, l.end)}</span></div>}
+              {l.end && <div className="kv"><span>만기</span><span>{l.end} · {remaining(l.date, l.end)}</span></div>}
             </div>
           )
         })}
@@ -238,18 +305,18 @@ function DebtInsurance({ s }: { s: Snapshot }) {
 
       <div className="card">
         <h3>보험</h3>
-        {s.insurance.length === 0 && <div className="empty-small">보험이 없어요.</div>}
-        {s.insurance.map((x, i) => (
+        {insurance.length === 0 && <div className="empty-small">보험이 없어요.</div>}
+        {insurance.map((x, i) => (
           <div key={i} className="item-row">
             <span className="ellipsis">
               {x.name}
-              <small>{[x.company, x.status, x.start && x.end ? `${x.start} ~ ${x.end}` : ''].filter(Boolean).join(' · ')}</small>
+              <small>{many && <OwnerTag owner={x.owner} />}{[x.company, x.status, x.start && x.end ? `${x.start} ~ ${x.end}` : ''].filter(Boolean).join(' · ')}</small>
             </span>
             <span className="right"><b>{won(x.paid)}</b><small>총 납입</small></span>
           </div>
         ))}
-        {s.insurance.length > 0 && (
-          <div className="kv total"><span>총 납입금</span><b>{won(s.insurance.reduce((t, x) => t + x.paid, 0))}원</b></div>
+        {insurance.length > 0 && (
+          <div className="kv total"><span>총 납입금</span><b>{won(sumOf(insurance, x => x.paid))}원</b></div>
         )}
       </div>
     </>

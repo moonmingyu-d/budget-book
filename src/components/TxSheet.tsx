@@ -3,6 +3,7 @@ import { addMemo, deleteMemo, deleteTx, setCategoryOverride, updateMemo } from '
 import { dayLabel } from '../lib/dates'
 import { signed } from '../lib/format'
 import { categoryOf, subcategoryOf, type Member, type Memo, type Tx } from '../lib/types'
+import { OwnerTag, useOwners } from './Owners'
 import { amountClass } from './TxItem'
 
 interface Props {
@@ -26,6 +27,7 @@ export function TxSheet({ tx, memos, me, choices, onClose }: Props) {
   const current = categoryOf(tx)
   const sub = subcategoryOf(tx)
   const canChangeCategory = tx.type !== '이체'
+  const { ownerOf } = useOwners()
 
   async function run(task: () => Promise<void>, fail: string) {
     setBusy(true)
@@ -97,7 +99,7 @@ export function TxSheet({ tx, memos, me, choices, onClose }: Props) {
           <span className={amountClass(tx)}>{signed(tx.amount)}원</span>
         </div>
         <div className="l2">{dayLabel(tx.date)} {tx.time} · {tx.type}</div>
-        <div className="l2">{tx.payment || '결제수단 없음'}</div>
+        <div className="l2"><OwnerTag owner={ownerOf(tx)} />{tx.payment || '결제수단 없음'}</div>
 
         {canChangeCategory && (
           <div className="cat-box">

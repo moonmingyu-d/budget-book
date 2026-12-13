@@ -179,3 +179,36 @@ describe('억·만 표기', async () => {
     expect(manwon(-336500000)).toBe('-3억 3,650만')
   })
 })
+
+describe('두 사람이 각자 올리기', () => {
+  const H = ['날짜', '시간', '타입', '대분류', '소분류', '내용', '금액', '화폐', '결제수단', '메모']
+  const r = (d: string, t: string, content: string, amount: number, pay: string) => [d, t, '지출', '교통', '미분류', content, amount, 'KRW', pay, '']
+  const rows = [H, r('2026-12-08', '08:02', '버스', -1500, '같은카드'), r('2026-12-09', '12:00', '식당', -9000, '카드A')]
+
+  it('올린 사람이 다르면 같은 내역이라도 고유 번호가 다르다', () => {
+    const a = parseLedger(rows, 'a@example.com').txs
+    const b = parseLedger(rows, 'b@example.com').txs
+    expect(a[1].id).not.toBe(b[1].id)
+    expect(a[1].legacyId).toBe(b[1].legacyId)
+    expect(a[1].legacyId).toBe(parseLedger(rows).txs[1].id) // 예전 방식 번호와 같다
+    expect(a.every(t => t.owner === 'a@example.com')).toBe(true)
+  })
+
+  it('예전 방식 번호로 저장된 내 내역은 그 번호 그대로 같은 내역으로 본다', () => {
+    const legacy = parseLedger(rows).txs // 두 사람 기능 전 저장된 것 (owner 없음)
+    const plan = planImport(legacy, parseLedger(rows, 'a@example.com').txs)
+    expect(plan.added).toEqual([])
+    expect(plan.removed).toEqual([])
+    // owner 표시만 새로 붙는다 (메모가 이어지도록 번호는 예전 것 유지)
+    expect(plan.updated.map(t => t.id).sort()).toEqual(legacy.map(t => t.id).sort())
+    expect(plan.updated.every(t => t.owner === 'a@example.com')).toBe(true)
+  })
+
+  it('상대방 내역은 비교 대상이 아니므로 삭제 예정으로 잡히지 않는다', () => {
+    const mine = parseLedger(rows, 'a@example.com').txs
+    const theirs = parseLedger([H, r('2026-12-08', '09:00', '카페', -4000, '카드B')], 'b@example.com').txs
+    const all = [...mine, ...theirs]
+    const plan = planImport(all.filter(t => t.owner === 'b@example.com'), theirs)
+    expect(plan).toMatchObject({ added: [], updated: [], removed: [], unchanged: 1 })
+  })
+})

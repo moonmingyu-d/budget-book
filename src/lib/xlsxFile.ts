@@ -39,14 +39,14 @@ async function open(bytes: Uint8Array, password: string): Promise<Uint8Array> {
   return bytes
 }
 
-async function ledgerOf(bytes: Uint8Array, readSheet: ReadSheet): Promise<ParseResult> {
+async function ledgerOf(bytes: Uint8Array, readSheet: ReadSheet, owner?: string): Promise<ParseResult> {
   let rows: unknown[][]
   try {
     rows = await readSheet(bytes, LEDGER_SHEET)
   } catch {
     throw new LedgerFormatError(`'${LEDGER_SHEET}' 시트를 찾지 못했어요. 뱅크샐러드에서 내보낸 파일이 맞는지 확인해 주세요.`)
   }
-  return parseLedger(rows as Parameters<typeof parseLedger>[0])
+  return parseLedger(rows as Parameters<typeof parseLedger>[0], owner)
 }
 
 /** 엑셀 파일에서 '가계부 내역' 시트만 읽는다. */
@@ -61,12 +61,12 @@ export interface WorkbookResult {
 }
 
 /**
- * '가계부 내역'과 '뱅샐현황'을 함께 읽는다.
+ * '가계부 내역'과 '뱅샐현황'을 함께 읽는다. owner = 올린 사람 이메일 (내역 고유 번호에 섞음)
  * '뱅샐현황'에서는 재무·보험·투자·대출과 신용점수만 꺼낸다 (이름·이메일·현금흐름표는 읽지 않음).
  */
-export async function readWorkbook(bytes: Uint8Array, password: string, readSheet: ReadSheet): Promise<WorkbookResult> {
+export async function readWorkbook(bytes: Uint8Array, password: string, readSheet: ReadSheet, owner?: string): Promise<WorkbookResult> {
   const plain = await open(bytes, password)
-  const ledger = await ledgerOf(plain, readSheet)
+  const ledger = await ledgerOf(plain, readSheet, owner)
   let rows: unknown[][]
   try {
     rows = await readSheet(plain, STATUS_SHEET)

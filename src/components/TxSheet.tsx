@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { addMemo, deleteMemo, deleteTx, setCategoryOverride } from '../data'
+import { addMemo, deleteMemo, deleteTx, setCategoryOverride, updateMemo } from '../data'
 import { dayLabel } from '../lib/dates'
 import { signed } from '../lib/format'
 import { categoryOf, subcategoryOf, type Member, type Memo, type Tx } from '../lib/types'
@@ -12,17 +12,16 @@ interface Props {
   /** 카테고리 고르기 목록 (같은 타입에서 쓰인 대분류) */
   choices: string[]
   onClose: () => void
-  onChanged: (tx: Tx) => void
-  onDeleted: (id: string) => void
 }
 
 /** 내역을 누르면 아래에서 올라오는 상세 창: 메모 · 카테고리 변경 · 삭제 */
-export function TxSheet({ tx, memos, me, choices, onClose, onChanged, onDeleted }: Props) {
+export function TxSheet({ tx, memos, me, choices, onClose }: Props) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [picking, setPicking] = useState(false)
   const [custom, setCustom] = useState('')
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
 
   const current = categoryOf(tx)
   const sub = subcategoryOf(tx)
@@ -59,16 +58,22 @@ export function TxSheet({ tx, memos, me, choices, onClose, onChanged, onDeleted 
     await run(() => deleteMemo(m.id), '지우지 못했어요.')
   }
 
+  async function saveEdit() {
+    if (!editing || !editing.text.trim()) return
+    const { id, text: value } = editing
+    await run(async () => {
+      await updateMemo(id, value)
+      setEditing(null)
+    }, '메모를 고치지 못했어요. 인터넷 연결을 확인해 주세요.')
+  }
+
   async function changeCategory(next: string | null) {
     const name = next?.trim() || null
     // 뱅크샐러드 분류와 같은 걸 고르면 '되돌리기'와 같다
     const override = name && name !== tx.category ? name : null
     await run(async () => {
+      // 저장하면 실시간 목록이 바뀌면서 이 창의 tx 도 저절로 새 값이 된다
       await setCategoryOverride(tx, override)
-      const updated: Tx = { ...tx }
-      if (override) updated.categoryOverride = override
-      else delete updated.categoryOverride
-      onChanged(updated)
       setPicking(false)
       setCustom('')
     }, '카테고리를 바꾸지 못했어요. 인터넷 연결을 확인해 주세요.')
@@ -79,7 +84,7 @@ export function TxSheet({ tx, memos, me, choices, onClose, onChanged, onDeleted 
     if (!confirm(`이 내역을 삭제할까요?${memoNote}\n\n같은 기간의 엑셀을 다시 올리면 다시 생겨요.`)) return
     await run(async () => {
       await deleteTx(tx)
-      onDeleted(tx.id)
+      onClose()
     }, '삭제하지 못했어요. 인터넷 연결을 확인해 주세요.')
   }
 
@@ -127,13 +132,33 @@ export function TxSheet({ tx, memos, me, choices, onClose, onChanged, onDeleted 
 
         <div className="memo-list">
           {tx.bsMemo && <div className="memo-row"><b className="who-bs">뱅샐 메모</b><span>{tx.bsMemo}</span></div>}
-          {memos.map(m => (
-            <div className="memo-row" key={m.id}>
-              <b className={m.authorEmail === me.email ? 'who-me' : 'who-other'}>{m.authorEmail === me.email ? '나' : m.authorName}</b>
-              <span>{m.text}</span>
-              {m.authorEmail === me.email && <button className="link" onClick={() => removeMemo(m)}>지우기</button>}
-            </div>
-          ))}
+          {memos.map(m => {
+            const mine = m.authorEmail === me.email
+            if (editing?.id === m.id) {
+              return (
+                <div className="memo-edit" key={m.id}>
+                  <textarea className="input" rows={2} maxLength={500} autoFocus value={editing.text}
+                    onChange={e => setEditing({ id: m.id, text: e.target.value })} />
+                  <div className="memo-edit-actions">
+                    <button className="link" onClick={() => setEditing(null)}>취소</button>
+                    <button className="btn small" disabled={busy || !editing.text.trim() || editing.text.trim() === m.text} onClick={saveEdit}>고치기</button>
+                  </div>
+                </div>
+              )
+            }
+            return (
+              <div className="memo-row" key={m.id}>
+                <b className={mine ? 'who-me' : 'who-other'}>{mine ? '나' : m.authorName}</b>
+                <span>{m.text}{m.editedAt && <small className="edited"> (수정됨)</small>}</span>
+                {mine && (
+                  <span className="memo-actions">
+                    <button className="link" onClick={() => setEditing({ id: m.id, text: m.text })}>수정</button>
+                    <button className="link" onClick={() => removeMemo(m)}>지우기</button>
+                  </span>
+                )}
+              </div>
+            )
+          })}
           {!tx.bsMemo && memos.length === 0 && <div className="empty-small">아직 메모가 없어요.</div>}
         </div>
 

@@ -19,3 +19,15 @@ export function shortPayment(p: string): string {
   const i = p.indexOf('(')
   return (i > 0 ? p.slice(0, i) : p).trim() || p
 }
+
+/**
+ * 달력 칸처럼 좁은 곳용: 1만 원 미만은 그대로, 그 이상은 만 원 단위(소수 첫째 자리).
+ * 9,800 → '9,800' / 17,480 → '1.7만' / 1,496,600 → '149.7만' / 3,000,000 → '300만' / 123,000,000 → '1.2억'
+ */
+export function compact(n: number): string {
+  const abs = Math.abs(n)
+  const sign = n < 0 ? '-' : ''
+  if (abs < 1e4) return sign + won(abs)
+  if (abs < 1e8) return `${sign}${(Math.round(abs / 1e3) / 10).toString()}만`
+  return `${sign}${(Math.round(abs / 1e7) / 10).toString()}억`
+}

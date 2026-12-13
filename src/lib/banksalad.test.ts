@@ -161,3 +161,10 @@ describe('앱에서 바꾼 카테고리', () => {
     expect(categoryChoices(base, '수입')).toEqual(['급여'])
   })
 })
+
+describe('달력용 짧은 금액', async () => {
+  const { compact } = await import('./format')
+  it.each([[9800, '9,800'], [17480, '1.7만'], [53000, '5.3만'], [1496600, '149.7만'], [3000000, '300만'], [123000000, '1.2억'], [-12000, '-1.2만'], [10000, '1만']])('%d → %s', (n, s) => {
+    expect(compact(n)).toBe(s)
+  })
+})

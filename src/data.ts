@@ -47,9 +47,16 @@ export async function getMember(user: User): Promise<Member | null> {
 // ── 거래 내역 ────────────────────────────────────────────
 const txCol = collection(db, 'transactions')
 
-export async function fetchMonths(from: string, to: string): Promise<Tx[]> {
-  const snap = await getDocs(query(txCol, where('month', '>=', from), where('month', '<=', to)))
-  return snap.docs.map(d => ({ ...(d.data() as Omit<Tx, 'id'>), id: d.id }))
+/**
+ * 한 달치 내역을 실시간으로 받는다.
+ * 상대방이 카테고리를 바꾸거나 지우거나 엑셀을 올리면 내 화면에도 바로 반영된다.
+ */
+export function watchMonth(month: string, cb: (txs: Tx[]) => void, onError: (e: Error) => void) {
+  return onSnapshot(
+    query(txCol, where('month', '==', month)),
+    snap => cb(snap.docs.map(d => ({ ...(d.data() as Omit<Tx, 'id'>), id: d.id }))),
+    onError,
+  )
 }
 
 export async function fetchDateRange(from: string, to: string): Promise<Tx[]> {
@@ -146,4 +153,8 @@ export async function addMemo(tx: Tx, text: string, member: Member) {
 }
 
 export const deleteMemo = (id: string) => deleteDoc(doc(db, 'memos', id))
+
+/** 내 메모 고치기 (보안 규칙상 본인 메모의 글자만 바꿀 수 있음) */
+export const updateMemo = (id: string, text: string) =>
+  updateDoc(doc(db, 'memos', id), { text: text.trim(), editedAt: Date.now() })
 

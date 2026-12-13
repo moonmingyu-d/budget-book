@@ -46,6 +46,8 @@ export interface Memo {
   authorEmail: string
   authorName: string
   createdAt: number
+  /** 고친 적이 있으면 그 시각 */
+  editedAt?: number
 }
 
 export interface Member {

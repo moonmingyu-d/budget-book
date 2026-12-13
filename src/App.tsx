@@ -1,7 +1,8 @@
 import { onAuthStateChanged, type User } from 'firebase/auth'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { TxSheet } from './components/TxSheet'
-import { fetchMonths, getLastImport, getMember, signIn, signOut, watchMemos } from './data'
+import { Icon, type IconName } from './components/Icon'
+import { getLastImport, getMember, signIn, signOut, watchMemos, watchMonth } from './data'
 import { auth, configured } from './firebase'
 import { addMonths, monthLabel, todayString } from './lib/dates'
 import { categoryChoices } from './lib/stats'
@@ -13,12 +14,12 @@ import { SummaryPage } from './pages/SummaryPage'
 import { UploadPage } from './pages/UploadPage'
 
 type Tab = 'calendar' | 'summary' | 'category' | 'list' | 'upload'
-const TABS: { id: Tab; label: string; icon: string }[] = [
-  { id: 'calendar', label: '달력', icon: '▦' },
-  { id: 'summary', label: '요약', icon: '◎' },
-  { id: 'category', label: '카테고리', icon: '▤' },
-  { id: 'list', label: '내역', icon: '≡' },
-  { id: 'upload', label: '업로드', icon: '⇪' },
+const TABS: { id: Tab; label: string; icon: IconName }[] = [
+  { id: 'calendar', label: '달력', icon: 'calendar' },
+  { id: 'summary', label: '요약', icon: 'summary' },
+  { id: 'category', label: '카테고리', icon: 'category' },
+  { id: 'list', label: '내역', icon: 'list' },
+  { id: 'upload', label: '업로드', icon: 'upload' },
 ]
 
 export default function App() {
@@ -62,97 +63,78 @@ function Login() {
 }
 
 function Main({ me }: { me: Member }) {
+  const thisMonth = todayString().slice(0, 7)
   const [tab, setTab] = useState<Tab>('calendar')
-  const [month, setMonth] = useState(todayString().slice(0, 7))
-  const [cache, setCache] = useState<Map<string, Tx[]>>(new Map())
-  const [loading, setLoading] = useState(false)
+  const [month, setMonth] = useState(thisMonth)
+  /** 달별 내역 (실시간). 한 번 본 달은 계속 지켜봐서 다시 불러오지 않는다. */
+  const [live, setLive] = useState<Map<string, Tx[]>>(new Map())
+  const subs = useRef(new Map<string, () => void>())
   const [error, setError] = useState('')
   const [memos, setMemos] = useState<Memo[]>([])
-  const [openTx, setOpenTx] = useState<Tx | null>(null)
+  const [openId, setOpenId] = useState<string | null>(null)
   const [selectedDay, setSelectedDay] = useState<string | null>(null)
   const [openCategory, setOpenCategory] = useState<string | null>(null)
   const [filter, setFilter] = useState<ListFilter>({ q: '', type: '', category: '' })
-  const [reload, setReload] = useState(0)
 
   // 이번 달 내역이 아직 없으면 마지막으로 올린 달부터 보여준다
   useEffect(() => {
     getLastImport().then(l => {
-      if (l?.to && l.to.slice(0, 7) < todayString().slice(0, 7)) setMonth(l.to.slice(0, 7))
+      if (l?.to && l.to.slice(0, 7) < thisMonth) setMonth(l.to.slice(0, 7))
     }).catch(() => {})
-  }, [])
+  }, [thisMonth])
 
-  // 최근 6개월치를 불러온다 (이미 불러온 달은 다시 안 부름)
+  // 최근 6개월치를 실시간으로 지켜본다 (요약 화면의 월별 추이용)
   const windowMonths = useMemo(() => Array.from({ length: 6 }, (_, i) => addMonths(month, i - 5)), [month])
   useEffect(() => {
-    const missing = windowMonths.filter(m => !cache.has(m))
-    if (!missing.length) return
-    let alive = true
-    setLoading(true)
-    setError('')
-    fetchMonths(missing[0], missing[missing.length - 1])
-      .then(txs => {
-        if (!alive) return
-        setCache(prev => {
-          const next = new Map(prev)
-          for (const m of missing) next.set(m, [])
-          for (const t of txs) next.get(t.month)?.push(t)
-          return next
-        })
-      })
-      .catch(() => alive && setError('내역을 불러오지 못했어요. 인터넷 연결을 확인해 주세요.'))
-      .finally(() => alive && setLoading(false))
-    return () => { alive = false }
-  }, [windowMonths, cache, reload])
+    for (const m of windowMonths) {
+      if (subs.current.has(m)) continue
+      subs.current.set(m, watchMonth(
+        m,
+        txs => setLive(prev => new Map(prev).set(m, txs)),
+        () => setError('내역을 불러오지 못했어요. 인터넷 연결을 확인해 주세요.'),
+      ))
+    }
+  }, [windowMonths])
+  useEffect(() => () => { subs.current.forEach(unsub => unsub()); subs.current.clear() }, [])
 
-  // 이번 달 메모는 실시간으로 (상대방이 쓴 메모가 바로 보이게)
+  // 이번 달 메모도 실시간으로 (상대방이 쓴 메모가 바로 보이게)
   useEffect(() => watchMemos(month, setMemos, () => setError('메모를 불러오지 못했어요.')), [month])
 
-  const monthTxs = cache.get(month) ?? []
-  const windowTxs = useMemo(() => windowMonths.flatMap(m => cache.get(m) ?? []), [windowMonths, cache])
+  const loaded = live.has(month)
+  const monthTxs = useMemo(() => live.get(month) ?? [], [live, month])
+  const windowTxs = useMemo(() => windowMonths.flatMap(m => live.get(m) ?? []), [windowMonths, live])
+
+  // 열려 있는 내역은 실시간 목록에서 찾는다 → 상대방이 지우면 창이 저절로 닫힌다
+  const openTx = useMemo(() => {
+    if (!openId) return null
+    for (const list of live.values()) {
+      const t = list.find(x => x.id === openId)
+      if (t) return t
+    }
+    return null
+  }, [openId, live])
   const openMemos = useMemo(() => (openTx ? memos.filter(m => m.txId === openTx.id) : []), [openTx, memos])
   const choices = useMemo(() => (openTx ? categoryChoices(windowTxs, openTx.type) : []), [openTx, windowTxs])
 
-  // 카테고리 변경·삭제 후 화면에 바로 반영 (다시 불러오지 않고 들고 있는 목록만 고침)
-  const replaceTx = useCallback((tx: Tx) => {
-    setCache(prev => {
-      const next = new Map(prev)
-      const list = next.get(tx.month)
-      if (list) next.set(tx.month, list.map(t => (t.id === tx.id ? tx : t)))
-      return next
-    })
-    setOpenTx(tx)
-  }, [])
-  const removeTx = useCallback((id: string) => {
-    setCache(prev => {
-      const next = new Map(prev)
-      for (const [m, list] of next) if (list.some(t => t.id === id)) next.set(m, list.filter(t => t.id !== id))
-      return next
-    })
-    setOpenTx(null)
-  }, [])
-
-  const changeMonth = (n: number) => { setMonth(m => addMonths(m, n)); setSelectedDay(null); setOpenCategory(null) }
-  const onImported = useCallback((lastDate: string) => {
-    setCache(new Map())
-    setReload(r => r + 1)
-    setMonth(lastDate.slice(0, 7))
-    setSelectedDay(null)
-    setTab('calendar')
-  }, [])
+  const goMonth = (m: string) => { setMonth(m); setSelectedDay(null); setOpenCategory(null) }
+  const changeMonth = (n: number) => goMonth(addMonths(month, n))
+  const onImported = (lastDate: string) => { goMonth(lastDate.slice(0, 7)); setTab('calendar') }
 
   const title = TABS.find(t => t.id === tab)!.label
-  const empty = !loading && cache.has(month) && monthTxs.length === 0 && tab !== 'upload'
+  // 달력은 내역이 없는 달에도 그대로 보여준다 (밀어서 다른 달로 갈 수 있게)
+  const empty = loaded && monthTxs.length === 0 && tab !== 'upload' && tab !== 'calendar'
 
   return (
     <div className="app">
       <header className="top">
         <div className="t">
-          <span>{tab === 'calendar' ? '우리집 가계부' : tab === 'upload' ? '엑셀 올리기' : title}</span>
+          <span className="title">{tab === 'calendar' ? '우리집 가계부' : tab === 'upload' ? '엑셀 올리기' : title}</span>
           {tab !== 'upload' && (
             <span className="month">
-              <button aria-label="이전 달" onClick={() => changeMonth(-1)}>‹</button>
+              {month !== thisMonth && <button className="today" onClick={() => goMonth(thisMonth)}>이번 달</button>}
+              <button className="arrow" aria-label="이전 달" onClick={() => changeMonth(-1)}>‹</button>
               {monthLabel(month)}
-              <button aria-label="다음 달" onClick={() => changeMonth(1)}>›</button>
+              <button className="arrow" aria-label="다음 달" onClick={() => changeMonth(1)}>›</button>
             </span>
           )}
           {tab === 'upload' && <button className="link" onClick={signOut}>로그아웃</button>}
@@ -161,19 +143,19 @@ function Main({ me }: { me: Member }) {
 
       <main className="body">
         {error && <div className="error card">{error}</div>}
-        {loading && !cache.has(month) && <div className="empty">불러오는 중…</div>}
+        {!loaded && tab !== 'upload' && tab !== 'calendar' && <div className="empty">불러오는 중…</div>}
         {empty && (
           <div className="empty">
             {monthLabel(month)} 내역이 없어요.
             <br /><button className="link" onClick={() => setTab('upload')}>뱅크샐러드 엑셀 올리기 ›</button>
           </div>
         )}
-        {!empty && cache.has(month) && (
+        {tab === 'calendar' && <CalendarPage month={month} txs={monthTxs} loading={!loaded} memos={memos} me={me} selected={selectedDay} onSelect={setSelectedDay} onOpen={t => setOpenId(t.id)} onSwipe={changeMonth} onUpload={() => setTab('upload')} />}
+        {!empty && loaded && (
           <>
-            {tab === 'calendar' && <CalendarPage month={month} txs={monthTxs} memos={memos} me={me} selected={selectedDay} onSelect={setSelectedDay} onOpen={setOpenTx} />}
             {tab === 'summary' && <SummaryPage month={month} windowTxs={windowTxs} onCategory={c => { setOpenCategory(c); setTab('category') }} />}
             {tab === 'category' && <CategoryPage txs={monthTxs} open={openCategory} onToggle={setOpenCategory} onShowList={c => { setFilter({ q: '', type: '지출', category: c }); setTab('list') }} />}
-            {tab === 'list' && <ListPage txs={monthTxs} memos={memos} me={me} filter={filter} onFilter={setFilter} onOpen={setOpenTx} />}
+            {tab === 'list' && <ListPage txs={monthTxs} memos={memos} me={me} filter={filter} onFilter={setFilter} onOpen={t => setOpenId(t.id)} />}
           </>
         )}
         {tab === 'upload' && <UploadPage me={me} onImported={onImported} />}
@@ -182,12 +164,12 @@ function Main({ me }: { me: Member }) {
       <nav className="tabs">
         {TABS.map(t => (
           <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)}>
-            <i>{t.icon}</i>{t.label}
+            <Icon name={t.icon} />{t.label}
           </button>
         ))}
       </nav>
 
-      {openTx && <TxSheet tx={openTx} memos={openMemos} me={me} choices={choices} onClose={() => setOpenTx(null)} onChanged={replaceTx} onDeleted={removeTx} />}
+      {openTx && <TxSheet tx={openTx} memos={openMemos} me={me} choices={choices} onClose={() => setOpenId(null)} />}
     </div>
   )
 }

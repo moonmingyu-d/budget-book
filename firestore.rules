@@ -3,7 +3,7 @@ rules_version = '2';
 // 우리집 가계부 보안 규칙
 // - members/{이메일} 문서가 있는 구글 계정만 읽고 쓸 수 있다.
 // - members 는 앱에서 바꿀 수 없다 (Firebase 콘솔에서만 추가/삭제).
-// - 메모는 본인 것만 지울 수 있다. 단, 내역이 지워질 때 함께 지우는 것은 허용.
+// - 메모는 본인 것만 고치거나 지울 수 있다. 단, 내역이 지워질 때 함께 지우는 것은 허용.
 // - 내역 삭제·카테고리 변경(categoryOverride)은 두 사람 모두 가능.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -39,7 +39,14 @@ service cloud.firestore {
         && request.resource.data.text is string
         && request.resource.data.text.size() > 0
         && request.resource.data.text.size() <= 500;
-      allow update: if false;
+      // 본인 메모의 글자만 고칠 수 있다 (작성자·내역 등은 못 바꿈)
+      allow update: if isMember()
+        && resource.data.authorEmail == request.auth.token.email
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt'])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 500
+        && request.resource.data.editedAt is number;
       allow delete: if isMember()
         && (resource.data.authorEmail == request.auth.token.email
             || !existsAfter(/databases/$(database)/documents/transactions/$(resource.data.txId)));

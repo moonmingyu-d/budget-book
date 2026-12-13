@@ -69,6 +69,16 @@ npm run deploy
 
 > `npm run deploy` 는 앱 화면과 보안 규칙(`firestore.rules`)을 함께 올립니다. 코드를 고친 뒤에도 같은 명령으로 다시 배포하면 됩니다.
 
+### 6-1. 구글 로그인 주소 등록 (꼭 필요)
+앱은 아이폰에서도 로그인이 풀리지 않도록 `프로젝트ID.web.app` 주소로 로그인합니다. 이 주소를 구글에 한 번 등록해야 합니다. 등록하지 않으면 로그인할 때 **`400 오류: redirect_uri_mismatch`** 가 나옵니다.
+
+1. Firebase에 쓰는 구글 계정으로 아래 주소 열기
+   `https://console.cloud.google.com/apis/credentials?project=<프로젝트ID>`
+2. **OAuth 2.0 클라이언트 ID** 목록에서 **Web client (auto created by Google Service)** 클릭
+3. **승인된 리디렉션 URI → URI 추가** 에 아래 주소 입력 → **저장**
+   `https://<프로젝트ID>.web.app/__/auth/handler`
+4. 반영까지 몇 분 걸릴 수 있어요. 잠시 후 폰에서 다시 로그인
+
 ### 7. 휴대폰 홈 화면에 추가
 - **아이폰(사파리)**: 주소 열기 → 공유 버튼 → **홈 화면에 추가**
 - **안드로이드(크롬)**: 주소 열기 → ⋮ 메뉴 → **홈 화면에 추가** (또는 '앱 설치')

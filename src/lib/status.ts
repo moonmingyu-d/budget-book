@@ -308,3 +308,29 @@ export function parseStatus(rows: Cell[][]): StatusResult {
     },
   }
 }
+
+/**
+ * 공동명의 표시: 두 사람 뱅샐에 똑같이 잡힌 자산·부채(예: 공동명의 집)를 한쪽 항목에 표시해 두면
+ * '우리집' 합계에서는 그 항목을 빼서 한 번만 센다. 각자 보기에서는 그대로 보인다.
+ * 사람·종류·분류·이름이 같으면 다음 업로드의 같은 항목에도 계속 적용된다.
+ */
+export interface JointRule {
+  owner: string
+  kind: 'asset' | 'debt'
+  group: string
+  name: string
+}
+
+export const jointKey = (r: JointRule) => `${r.owner}|${r.kind}|${r.group}|${r.name}`
+
+/** 우리집 합계용: 공동명의로 표시된 항목을 뺀 자산·부채 */
+export function householdItems(d: StatusData, owner: string, joint: Set<string>) {
+  const keep = (kind: JointRule['kind']) => (a: AssetItem) => !joint.has(jointKey({ owner, kind, group: a.group, name: a.name }))
+  const assets = d.assets.filter(keep('asset'))
+  const debts = d.debts.filter(keep('debt'))
+  const t = totalsOf(d)
+  // 항목이 없는 아주 예전 기록은 저장된 합계를 그대로 쓴다
+  const totalAssets = d.assets.length ? sum(assets) : t.totalAssets
+  const totalDebts = d.debts.length ? sum(debts) : t.totalDebts
+  return { assets, debts, totalAssets, totalDebts, netWorth: totalAssets - totalDebts }
+}

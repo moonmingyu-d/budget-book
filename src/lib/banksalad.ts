@@ -49,7 +49,7 @@ export function toAmount(v: Cell): number {
 const text = (v: Cell) => (v == null ? '' : v instanceof Date ? toDateString(v) ?? '' : String(v).trim())
 
 /** FNV-1a 32bit. 같은 글자면 항상 같은 값. */
-function hash(s: string): string {
+export function hash(s: string): string {
   let h = 0x811c9dc5
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i)

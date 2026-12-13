@@ -82,6 +82,19 @@ service cloud.firestore {
         && request.resource.data.loans is list && request.resource.data.loans.size() <= 200;
     }
 
+    // 공동명의 표시: 두 사람 뱅샐에 똑같이 잡힌 자산·부채를 '우리집' 합계에서 한 번만 세기
+    match /joint/{id} {
+      allow read, delete: if isMember();
+      allow create, update: if isMember()
+        && request.resource.data.keys().hasOnly(['owner', 'kind', 'group', 'name', 'byName', 'at'])
+        && isMemberEmail(request.resource.data.owner)
+        && request.resource.data.kind in ['asset', 'debt']
+        && request.resource.data.group is string && request.resource.data.group.size() <= 100
+        && request.resource.data.name is string && request.resource.data.name.size() <= 300
+        && request.resource.data.byName is string
+        && request.resource.data.at is number;
+    }
+
     match /meta/{id} {
       allow read, write: if isMember();
     }

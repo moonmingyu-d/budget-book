@@ -8,7 +8,8 @@ import {
 import { auth, db } from './firebase'
 import { todayString } from './lib/dates'
 import type { ImportPlan } from './lib/diff'
-import type { StatusData } from './lib/status'
+import { hash } from './lib/banksalad'
+import { jointKey, type JointRule, type StatusData } from './lib/status'
 import type { Member, Memo, Tx } from './lib/types'
 
 // ── 로그인 ───────────────────────────────────────────────
@@ -240,4 +241,19 @@ export async function applyOwnerMigration(m: OwnerMigration, owner: string) {
     ops.slice(i, i + 450).forEach(op => op(batch))
     await batch.commit()
   }
+}
+
+// ── 공동명의 표시 ───────────────────────────────────────
+const jointCol = () => collection(db, 'joint')
+const jointId = (r: JointRule) => hash(jointKey(r)) + hash(jointKey(r) + '#')
+
+/** 공동명의로 표시된 항목 (jointKey 모음) 을 실시간으로 */
+export function watchJoint(cb: (keys: Set<string>) => void, onError: (e: Error) => void) {
+  return onSnapshot(jointCol(), snap => cb(new Set(snap.docs.map(d => jointKey(d.data() as JointRule)))), onError)
+}
+
+export async function setJoint(r: JointRule, on: boolean, member: Member) {
+  const ref = doc(jointCol(), jointId(r))
+  if (on) await setDoc(ref, { owner: r.owner, kind: r.kind, group: r.group, name: r.name, byName: member.name, at: Date.now() })
+  else await deleteDoc(ref)
 }

@@ -110,3 +110,22 @@ describe("'뱅샐현황' 시트 읽기 (가짜 샘플 파일)", () => {
     expect(r.warnings.some(w => w.includes('총자산'))).toBe(true)
   })
 })
+
+describe('공동명의 표시', async () => {
+  const { householdItems, jointKey } = await import('./status')
+  const d = {
+    creditScore: null, insurance: [], investments: [], loans: [], totalAssets: 0, totalDebts: 0, netWorth: 0,
+    assets: [{ group: '부동산', name: '테스트 아파트', amount: 500 }, { group: '현금', name: '통장', amount: 10 }],
+    debts: [{ group: '장기대출', name: '테스트 담보대출', amount: 300 }],
+  }
+  it('표시한 항목만 우리집 합계에서 빠진다', () => {
+    const joint = new Set([jointKey({ owner: 'b@example.com', kind: 'asset', group: '부동산', name: '테스트 아파트' })])
+    expect(householdItems(d, 'b@example.com', joint)).toMatchObject({ totalAssets: 10, totalDebts: 300, netWorth: -290 })
+    // 다른 사람 것으로 표시된 규칙은 영향 없음
+    expect(householdItems(d, 'a@example.com', joint)).toMatchObject({ totalAssets: 510, netWorth: 210 })
+  })
+  it('부채도 표시할 수 있다', () => {
+    const joint = new Set([jointKey({ owner: 'b@example.com', kind: 'debt', group: '장기대출', name: '테스트 담보대출' })])
+    expect(householdItems(d, 'b@example.com', joint)).toMatchObject({ totalAssets: 510, totalDebts: 0, netWorth: 510 })
+  })
+})

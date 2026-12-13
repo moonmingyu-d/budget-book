@@ -105,6 +105,7 @@ npm run deploy
 - **자산 탭**: '뱅샐현황' 시트 내용을 '한눈에(순자산·자산 구성) / 투자 / 대출·보험' 세 화면으로 보여줘요.
   - 사람마다 올린 날 기준으로 기록되고(같은 날 다시 올리면 덮어씀), 달마다 쌓인 기록으로 **순자산 추이**를 그려요.
   - '우리집'은 두 사람 각자의 가장 최근 기록을 더한 값이에요. 위의 이름 버튼으로 한 사람 것만 볼 수 있어요.
+  - **공동명의**(예: 공동명의 집, 두 사람 뱅샐에 똑같이 잡힌 대출)는 '우리집 › 한눈에'에서 한 쪽 항목의 **'공동명의'**를 누르면 우리집 합계에서 한 번만 세요. 각자 보기에서는 그대로 보이고, 다음 업로드에도 같은 이름이면 계속 적용돼요. '해제'로 되돌릴 수 있어요.
   - 처음 올릴 때는 미리보기 숫자가 엑셀의 '뱅샐현황'과 같은지 한 번 확인해 주세요. 다르면 미리보기에 주의 문구가 떠요.
 - 카드대금 납부·내 계좌 간 이동 같은 **이체**는 수입·지출 합계에서 빠집니다. 취소·환불(+금액 지출)은 지출에서 차감됩니다.
 
@@ -138,6 +139,7 @@ npm run sample     # 테스트용 가짜 엑셀 다시 만들기 (python3, openp
   - 고유 번호에 owner 를 섞어서 두 사람 내역이 우연히 같아도 겹치지 않음. 두 사람 기능 전에 저장된 내역은 예전 번호 그대로 유지(메모 연결 유지)
 - `memos/{자동ID}` `{ txId, month, text, authorEmail, authorName, createdAt, editedAt? }` — 내역과 따로 저장해서 다시 올려도 유지
 - `snapshots/{올린 날 YYYY-MM-DD}_{이메일}` '뱅샐현황'에서 읽은 자산 기록 `{ date, owner, at, byName, creditScore, totalAssets, totalDebts, netWorth, assets[], debts[], insurance[], investments[], loans[] }` — 사람마다 하루 하나, 순자산 추이용
+- `joint/{자동ID}` `{ owner, kind(asset|debt), group, name, byName, at }` 공동명의 표시 — 우리집 합계에서 이 항목을 뺌
 - `meta/lastImport` 마지막 업로드 정보, `meta/settings` `{ ownersMigrated }` 예전 기록에 owner 표시를 끝냈는지
 
 ⚠️ 실제 가계부 엑셀(`*.xlsx`)은 저장소에 올라가지 않도록 `.gitignore` 로 막아 두었습니다. `test/fixtures/sample-*.xlsx` 는 가짜 데이터입니다.

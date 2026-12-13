@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { OwnerTag, useOwners } from '../components/Owners'
-import { watchSnapshots, type Snapshot } from '../data'
+import { setJoint, watchJoint, watchSnapshots, type Snapshot } from '../data'
 import { manwon, short, won } from '../lib/format'
-import { investRate, totalsOf } from '../lib/status'
+import { householdItems, investRate, jointKey, totalsOf, type JointRule } from '../lib/status'
+import type { Member } from '../lib/types'
 
 type View = 'overview' | 'invest' | 'debt'
 const VIEWS: { id: View; label: string }[] = [
@@ -19,7 +20,9 @@ interface Part { owner: string; name: string; s: Snapshot }
  * 두 사람이 각자 올리면 '우리집'은 각자의 가장 최근 기록을 더해서 보여준다.
  */
 export function AssetPage({ onUpload }: { onUpload: () => void }) {
-  const { members, ownerOf, nameOf } = useOwners()
+  const { members, me, ownerOf, nameOf } = useOwners()
+  /** 공동명의 표시 (불러오기 전엔 null → 잠깐 틀린 합계가 보이지 않게 기다림) */
+  const [joint, setJointKeys] = useState<Set<string> | null>(null)
   const [list, setList] = useState<Snapshot[] | null>(null)
   const [error, setError] = useState('')
   const [view, setView] = useState<View>('overview')
@@ -27,6 +30,7 @@ export function AssetPage({ onUpload }: { onUpload: () => void }) {
   const [scope, setScope] = useState('')
 
   useEffect(() => watchSnapshots(setList, () => setError('자산 정보를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.')), [])
+  useEffect(() => watchJoint(setJointKeys, () => setJointKeys(new Set())), [])
 
   // 기록이 있는 사람 (등록 순서대로)
   const people = useMemo(() => {
@@ -36,7 +40,7 @@ export function AssetPage({ onUpload }: { onUpload: () => void }) {
   }, [list, members, ownerOf])
 
   if (error) return <div className="error card">{error}</div>
-  if (!list) return <div className="empty">불러오는 중…</div>
+  if (!list || !joint) return <div className="empty">불러오는 중…</div>
   if (list.length === 0) {
     return (
       <div className="empty">
@@ -74,9 +78,9 @@ export function AssetPage({ onUpload }: { onUpload: () => void }) {
           <button key={v.id} role="tab" aria-selected={view === v.id} className={view === v.id ? 'on' : ''} onClick={() => setView(v.id)}>{v.label}</button>
         ))}
       </div>
-      {view === 'overview' && <Overview parts={parts} records={records} />}
+      {view === 'overview' && <Overview parts={parts} records={records} joint={joint} me={me} />}
       {view === 'invest' && <Invest parts={parts} />}
-      {view === 'debt' && <DebtInsurance parts={parts} />}
+      {view === 'debt' && <DebtInsurance parts={parts} joint={joint} />}
     </>
   )
 }
@@ -88,15 +92,21 @@ const pct = (r: number) => `${r > 0 ? '+' : ''}${r.toFixed(Math.abs(r) < 10 ? 2 
 const updown = (n: number) => (n > 0 ? 'up' : n < 0 ? 'down' : '')
 const sumOf = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((t, x) => t + f(x), 0)
 
-function Overview({ parts, records }: { parts: Part[]; records: Snapshot[] }) {
-  const { ownerOf } = useOwners()
+interface Row { group: string; name: string; amount: number; owner: string; kind: JointRule['kind'] }
+
+function Overview({ parts, records, joint, me }: { parts: Part[]; records: Snapshot[]; joint: Set<string>; me: Member }) {
+  const { ownerOf, nameOf } = useOwners()
   const [open, setOpen] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const many = parts.length > 1
+  const isJoint = (r: Row) => joint.has(jointKey(r))
+  /** 우리집(두 사람)일 때만 공동명의 항목을 뺀다. 한 사람 보기에서는 그대로 센다. */
+  const totals = (s: Snapshot, owner: string) => (many ? householdItems(s, owner, joint) : totalsOf(s))
 
   const now = {
-    totalAssets: sumOf(parts, p => totalsOf(p.s).totalAssets),
-    totalDebts: sumOf(parts, p => totalsOf(p.s).totalDebts),
-    netWorth: sumOf(parts, p => totalsOf(p.s).netWorth),
+    totalAssets: sumOf(parts, p => totals(p.s, p.owner).totalAssets),
+    totalDebts: sumOf(parts, p => totals(p.s, p.owner).totalDebts),
+    netWorth: sumOf(parts, p => totals(p.s, p.owner).netWorth),
   }
 
   // 순자산 추이: 기록이 있는 달마다, 사람별로 그 달까지의 가장 최근 기록을 더한다 (최근 6개월)
@@ -106,24 +116,63 @@ function Overview({ parts, records }: { parts: Part[]; records: Snapshot[] }) {
       m,
       net: sumOf(parts, p => {
         const r = records.find(x => ownerOf(x) === p.owner && x.date.slice(0, 7) <= m)
-        return r ? totalsOf(r).netWorth : 0
+        return r ? totals(r, p.owner).netWorth : 0
       }),
     }))
-  }, [records, parts, ownerOf])
+  }, [records, parts, ownerOf, joint])
   const prev = trend.length > 1 ? trend[trend.length - 2] : null
   const delta = prev ? now.netWorth - prev.net : 0
   const max = Math.max(1, ...trend.map(t => Math.abs(t.net)))
 
-  const items = parts.flatMap(p => p.s.assets.map(a => ({ ...a, owner: p.owner })))
+  const allAssets: Row[] = parts.flatMap(p => p.s.assets.map(a => ({ ...a, owner: p.owner, kind: 'asset' as const })))
+  const allDebts: Row[] = parts.flatMap(p => p.s.debts.map(d => ({ ...d, owner: p.owner, kind: 'debt' as const })))
+  const counted = (r: Row) => !(many && isJoint(r))
+  const items = allAssets.filter(counted)
+  const debts = allDebts.filter(counted)
+  const excluded = many ? [...allAssets, ...allDebts].filter(isJoint) : []
+
   const groups = useMemo(() => {
-    const m = new Map<string, typeof items>()
+    const m = new Map<string, Row[]>()
     for (const a of items) m.set(a.group, [...(m.get(a.group) ?? []), a])
     return [...m].map(([name, list]) => ({ name, items: list, amount: sumOf(list, a => a.amount) }))
       .filter(g => g.amount > 0)
       .sort((a, b) => b.amount - a.amount)
   }, [items])
   const positive = sumOf(groups, g => g.amount) || 1
-  const debts = parts.flatMap(p => p.s.debts.map(d => ({ ...d, owner: p.owner })))
+
+  // 두 사람 모두에게 있는 부동산·동산, 또는 이름이 같은 부채 → 공동명의일 수 있다고 알려준다
+  const hints = useMemo(() => {
+    if (!many) return []
+    const out: string[] = []
+    for (const g of ['부동산', '동산']) {
+      const owners = new Set(items.filter(a => a.group === g && a.amount > 0).map(a => a.owner))
+      if (owners.size > 1) out.push(g)
+    }
+    const names = new Map<string, Set<string>>()
+    for (const d of debts) names.set(d.name, (names.get(d.name) ?? new Set()).add(d.owner))
+    if ([...names.values()].some(o => o.size > 1)) out.push('부채(같은 이름)')
+    return out
+  }, [many, items, debts])
+
+  async function toggle(r: Row, on: boolean) {
+    const who = nameOf(r.owner)
+    const msg = on
+      ? `'${r.name}' (${who})을(를) 공동명의로 표시할까요?\n\n두 분 모두에게 잡혀 있는 같은 자산·부채라면, 우리집 합계에서는 한 번만 세요. ${who} 님 보기에서는 그대로 보여요.\n다음 업로드에도 같은 이름이면 계속 적용돼요.`
+      : `'${r.name}' (${who})의 공동명의 표시를 풀까요?\n다시 우리집 합계에 더해져요.`
+    if (!confirm(msg)) return
+    setBusy(true)
+    try {
+      await setJoint({ owner: r.owner, kind: r.kind, group: r.group, name: r.name }, on, me)
+    } catch {
+      alert('저장하지 못했어요. 인터넷 연결을 확인해 주세요.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const JointButton = ({ r }: { r: Row }) => (many
+    ? <button className="link joint-btn" disabled={busy} onClick={() => toggle(r, true)}>공동명의</button>
+    : isJoint(r) ? <span className="joint-tag">공동명의</span> : null)
 
   return (
     <>
@@ -132,15 +181,22 @@ function Overview({ parts, records }: { parts: Part[]; records: Snapshot[] }) {
         <div className="net">{manwon(now.netWorth)}원</div>
         <div className="kv"><span>총자산</span><b>{manwon(now.totalAssets)}</b></div>
         <div className="kv"><span>총부채</span><b className="out">{manwon(now.totalDebts)}</b></div>
-        {many && parts.map(p => (
-          <div key={p.owner} className="kv"><span>└ {p.name} 순자산</span><span>{manwon(totalsOf(p.s).netWorth)}</span></div>
-        ))}
+        {many && parts.map(p => {
+          const cut = excluded.some(r => r.owner === p.owner)
+          return <div key={p.owner} className="kv"><span>└ {p.name} 순자산{cut && ' (공동명의 제외)'}</span><span>{manwon(totals(p.s, p.owner).netWorth)}</span></div>
+        })}
         {prev && (
           <div className="delta">
             지난 기록({Number(prev.m.slice(5))}월)보다 {delta === 0 ? '같음' : <b className={delta > 0 ? 'in' : 'out'}>{delta > 0 ? '▲' : '▼'} {manwon(Math.abs(delta))}</b>}
           </div>
         )}
       </div>
+
+      {hints.length > 0 && (
+        <div className="card hint">
+          💡 두 분 모두에게 있는 항목이 있어요: <b>{hints.join(' · ')}</b><br />공동명의라면 아래에서 <b>한 쪽 항목</b>의 <b>'공동명의'</b>를 눌러 주세요. 우리집 합계에서 한 번만 세요.
+        </div>
+      )}
 
       <div className="card">
         <h3>순자산 추이 (업로드할 때마다 기록)</h3>
@@ -175,7 +231,11 @@ function Overview({ parts, records }: { parts: Part[]; records: Snapshot[] }) {
               {open === g.name && (
                 <div className="sub">
                   {shown.map((a, i) => (
-                    <div key={i} className="sub-row"><span className="ellipsis">{many && <OwnerTag owner={a.owner} />}{a.name}</span><span className="a">{won(a.amount)}</span></div>
+                    <div key={i} className="sub-row">
+                      <span className="ellipsis">{many && <OwnerTag owner={a.owner} />}{a.name}</span>
+                      <JointButton r={a} />
+                      <span className="a">{won(a.amount)}</span>
+                    </div>
                   ))}
                   {zero > 0 && <div className="sub-hd">0원 항목 {zero}개는 숨겼어요</div>}
                 </div>
@@ -191,9 +251,24 @@ function Overview({ parts, records }: { parts: Part[]; records: Snapshot[] }) {
           {debts.map((d, i) => (
             <div key={i} className="item-row">
               <span className="ellipsis">{d.name}<small>{many && <OwnerTag owner={d.owner} />}{d.group}</small></span>
+              <JointButton r={d} />
               <b className="out">{manwon(d.amount)}</b>
             </div>
           ))}
+        </div>
+      )}
+
+      {excluded.length > 0 && (
+        <div className="card">
+          <h3>공동명의 (우리집 합계에서 한 번만 셈)</h3>
+          {excluded.map((r, i) => (
+            <div key={i} className="item-row">
+              <span className="ellipsis">{r.name}<small><OwnerTag owner={r.owner} />{r.kind === 'asset' ? '자산' : '부채'} · {r.group} · 합계에서 뺌</small></span>
+              <button className="link" disabled={busy} onClick={() => toggle(r, false)}>해제</button>
+              <span className="muted">{manwon(r.amount)}</span>
+            </div>
+          ))}
+          <div className="note" style={{ marginBottom: 0 }}>두 분 뱅샐에 똑같이 잡혀 있는 항목이에요. 상대방 쪽 같은 항목으로 이미 셌기 때문에 여기서는 빼요.</div>
         </div>
       )}
     </>
@@ -263,10 +338,12 @@ function remaining(from: string, to: string): string {
   return `${y ? `${y}년 ` : ''}${m ? `${m}개월 ` : ''}남음`
 }
 
-function DebtInsurance({ parts }: { parts: Part[] }) {
+function DebtInsurance({ parts, joint }: { parts: Part[]; joint: Set<string> }) {
   const many = parts.length > 1
   const scores = parts.filter(p => p.s.creditScore != null)
   const loans = parts.flatMap(p => p.s.loans.map(l => ({ ...l, owner: p.owner, date: p.s.date })))
+  /** 재무현황의 부채를 공동명의로 표시했으면, 이름이 같은 대출에도 표시 */
+  const jointLoan = (l: { owner: string; name: string }) => [...joint].some(k => k.startsWith(`${l.owner}|debt|`) && k.endsWith(`|${l.name}`))
   const insurance = parts.flatMap(p => p.s.insurance.map(x => ({ ...x, owner: p.owner })))
   return (
     <>
@@ -287,7 +364,7 @@ function DebtInsurance({ parts }: { parts: Part[] }) {
           return (
             <div key={i} className="loan">
               <div className="loan-name">{l.name}</div>
-              <div className="l2">{many && <OwnerTag owner={l.owner} />}{[l.company, l.kind].filter(Boolean).join(' · ')}</div>
+              <div className="l2">{many && <OwnerTag owner={l.owner} />}{[l.company, l.kind].filter(Boolean).join(' · ')}{jointLoan(l) && <span className="joint-tag">공동명의{many ? ' · 합계에서 한 번만' : ''}</span>}</div>
               <div className="kv"><span>남은 금액</span><b className="out">{won(l.balance)}원</b></div>
               {l.principal > 0 && (
                 <>

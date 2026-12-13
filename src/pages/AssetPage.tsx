@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { watchSnapshots, type Snapshot } from '../data'
 import { manwon, short, won } from '../lib/format'
-import type { AssetItem } from '../lib/status'
+import { investRate, totalsOf, type AssetItem } from '../lib/status'
 
 type View = 'overview' | 'invest' | 'debt'
 const VIEWS: { id: View; label: string }[] = [
@@ -68,8 +68,10 @@ function Overview({ s, list }: { s: Snapshot; list: Snapshot[] }) {
     return out.slice(0, 6).reverse()
   }, [list])
   const prev = list.find(x => x.date.slice(0, 7) < s.date.slice(0, 7))
-  const delta = prev ? s.netWorth - prev.netWorth : 0
-  const max = Math.max(1, ...trend.map(t => Math.abs(t.netWorth)))
+  const now = totalsOf(s)
+  const net = (x: Snapshot) => totalsOf(x).netWorth
+  const delta = prev ? now.netWorth - net(prev) : 0
+  const max = Math.max(1, ...trend.map(t => Math.abs(net(t))))
 
   const groups = useMemo(() => {
     const m = new Map<string, AssetItem[]>()
@@ -84,9 +86,9 @@ function Overview({ s, list }: { s: Snapshot; list: Snapshot[] }) {
     <>
       <div className="card">
         <div className="k-label">순자산 (자산 − 부채)</div>
-        <div className="net">{manwon(s.netWorth)}원</div>
-        <div className="kv"><span>총자산</span><b>{manwon(s.totalAssets)}</b></div>
-        <div className="kv"><span>총부채</span><b className="out">{manwon(s.totalDebts)}</b></div>
+        <div className="net">{manwon(now.netWorth)}원</div>
+        <div className="kv"><span>총자산</span><b>{manwon(now.totalAssets)}</b></div>
+        <div className="kv"><span>총부채</span><b className="out">{manwon(now.totalDebts)}</b></div>
         {prev && (
           <div className="delta">
             지난 기록({Number(prev.date.slice(5, 7))}월)보다 {delta === 0 ? '같음' : <b className={delta > 0 ? 'in' : 'out'}>{delta > 0 ? '▲' : '▼'} {manwon(Math.abs(delta))}</b>}
@@ -101,9 +103,9 @@ function Overview({ s, list }: { s: Snapshot; list: Snapshot[] }) {
           : (
             <div className="chart">
               {trend.map(t => (
-                <div key={t.date} className="col-bar" title={`${t.date} · ${won(t.netWorth)}원`}>
-                  <span className="val">{short(t.netWorth)}</span>
-                  <div className={`b${t.date === s.date ? ' cur' : ''}${t.netWorth < 0 ? ' neg' : ''}`} style={{ height: `${(Math.abs(t.netWorth) / max) * 100}%` }} />
+                <div key={t.date} className="col-bar" title={`${t.date} · ${won(net(t))}원`}>
+                  <span className="val">{short(net(t))}</span>
+                  <div className={`b${t.date === s.date ? ' cur' : ''}${net(t) < 0 ? ' neg' : ''}`} style={{ height: `${(Math.abs(net(t)) / max) * 100}%` }} />
                   <span className="lbl">{Number(t.date.slice(5, 7))}월</span>
                 </div>
               ))}
@@ -153,7 +155,7 @@ function Overview({ s, list }: { s: Snapshot; list: Snapshot[] }) {
 }
 
 function Invest({ s }: { s: Snapshot }) {
-  const items = [...s.investments].sort((a, b) => b.value - a.value)
+  const items = s.investments.map(x => ({ ...x, rate: investRate(x) })).sort((a, b) => b.value - a.value)
   if (items.length === 0) return <div className="empty">뱅크샐러드에 연결된 투자 상품이 없어요.</div>
   const value = items.reduce((t, x) => t + x.value, 0)
   const principal = items.reduce((t, x) => t + x.principal, 0)

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { readSheet } from 'read-excel-file/node'
 import { describe, expect, it } from 'vitest'
-import { parseStatus } from './status'
+import { investRate, parseStatus, totalsOf } from './status'
 import { readWorkbook } from './xlsxFile'
 
 const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`../../test/fixtures/${name}`, import.meta.url)))
@@ -69,6 +69,32 @@ describe("'뱅샐현황' 시트 읽기 (가짜 샘플 파일)", () => {
     expect(partial.warnings).toContain("'3.재무현황'을 찾지 못했어요.")
   })
 
+  it('총자산·순자산·수익률 칸이 수식이라 0으로 저장돼 있어도 항목으로 계산한다', () => {
+    const r = parseStatus([
+      [null, '3.재무현황'],
+      [null, '자산', null, null, '부채'],
+      [null, '항목', '상품명', '금액', '항목', '상품명', '금액'],
+      [null, '현금 자산', '현금', 1000, '장기대출', '대출', 300],
+      [null, '부동산', '집', 9000, null, null, null],
+      [null, '총자산', null, 0, '총부채', null, 0],
+      [null, '순자산'],
+      [null, 0],
+      [null, '5.투자현황'],
+      [null, '투자상품종류', '금융사', '상품명', '투자원금', '평가금액', '수익률'],
+      [null, '주식', '테스트증권', 'A', 1000, 1100, 0],
+      [null, '총계'],
+    ])
+    expect(r.data).toMatchObject({ totalAssets: 10000, totalDebts: 300, netWorth: 9700 })
+    expect(r.data!.investments[0].rate).toBe(10)
+    expect(r.warnings.filter(w => w.includes('달라요'))).toEqual([])
+  })
+
+  it('예전에 합계 0으로 저장된 기록도 화면에서는 항목으로 계산', () => {
+    const old = { creditScore: null, assets: [{ group: '부동산', name: '집', amount: 9000 }], debts: [{ group: '대출', name: '대출', amount: 300 }], totalAssets: 0, totalDebts: 0, netWorth: 0, insurance: [], investments: [], loans: [] }
+    expect(totalsOf(old)).toEqual({ totalAssets: 9000, totalDebts: 300, netWorth: 8700 })
+    expect(investRate({ principal: 2000000, value: 1899000, rate: 0 })).toBe(-5.05)
+  })
+
   it('항목 합계가 엑셀의 총자산과 다르면 알려준다', () => {
     const r = parseStatus([
       [null, '3.재무현황'],
@@ -79,8 +105,8 @@ describe("'뱅샐현황' 시트 읽기 (가짜 샘플 파일)", () => {
       [null, '순자산'],
       [null, 5000],
     ])
-    expect(r.data!.totalAssets).toBe(5000)
-    expect(r.data!.netWorth).toBe(5000)
+    expect(r.data!.totalAssets).toBe(1000)
+    expect(r.data!.netWorth).toBe(1000)
     expect(r.warnings.some(w => w.includes('총자산'))).toBe(true)
   })
 })

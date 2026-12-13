@@ -173,6 +173,21 @@ const sum = (xs: { amount: number }[]) => xs.reduce((s, x) => s + x.amount, 0)
 
 interface Finance { assets: AssetItem[]; debts: AssetItem[]; fileAssets: number | null; fileDebts: number | null; fileNet: number | null }
 
+/**
+ * 수익률(%). 엑셀 '수익률' 칸도 수식이라 0으로 저장돼 있을 수 있어서, 원금이 있으면 원금·평가금액으로 직접 계산한다.
+ */
+export function investRate(x: { principal: number; value: number; rate: number | null }): number | null {
+  if (x.principal > 0) return Math.round(((x.value - x.principal) / x.principal) * 10000) / 100
+  return x.rate
+}
+
+/** 화면용 합계: 항목이 있으면 항목을 더한 값 (예전에 0으로 저장된 기록도 바르게 보이게) */
+export function totalsOf(d: StatusData): { totalAssets: number; totalDebts: number; netWorth: number } {
+  const a = d.assets.length ? sum(d.assets) : d.totalAssets
+  const b = d.debts.length ? sum(d.debts) : d.totalDebts
+  return { totalAssets: a, totalDebts: b, netWorth: d.assets.length || d.debts.length ? a - b : d.netWorth }
+}
+
 /** 3.재무현황: 왼쪽 자산 표, 오른쪽 부채 표. 아래에 총자산·총부채·순자산 */
 function readFinance(sec: Cell[][] | undefined): Finance | null {
   if (!sec) return null
@@ -256,13 +271,16 @@ export function parseStatus(rows: Cell[][]): StatusResult {
 
   const assets = finance?.assets ?? []
   const debts = finance?.debts ?? []
-  const totalAssets = finance?.fileAssets ?? sum(assets)
-  const totalDebts = finance?.fileDebts ?? sum(debts)
-  if (finance?.fileAssets != null && Math.abs(finance.fileAssets - sum(assets)) >= 1) {
-    warnings.push(`엑셀의 총자산(${won(finance.fileAssets)})과 읽은 항목의 합(${won(sum(assets))})이 달라요.`)
+  // 엑셀의 총자산·총부채·순자산 칸은 '수식'이라, 파일에 저장된 값이 0인 경우가 있다
+  // (엑셀은 열 때 다시 계산해서 제대로 보여줌). 그래서 합계는 항목을 직접 더한다.
+  // 엑셀 값은 0이 아닌데 합과 다를 때만 알려준다.
+  const totalAssets = sum(assets)
+  const totalDebts = sum(debts)
+  if (finance?.fileAssets && Math.abs(finance.fileAssets - totalAssets) >= 1) {
+    warnings.push(`엑셀의 총자산(${won(finance.fileAssets)})과 읽은 항목의 합(${won(totalAssets)})이 달라요.`)
   }
-  if (finance?.fileDebts != null && Math.abs(finance.fileDebts - sum(debts)) >= 1) {
-    warnings.push(`엑셀의 총부채(${won(finance.fileDebts)})와 읽은 항목의 합(${won(sum(debts))})이 달라요.`)
+  if (finance?.fileDebts && Math.abs(finance.fileDebts - totalDebts) >= 1) {
+    warnings.push(`엑셀의 총부채(${won(finance.fileDebts)})와 읽은 항목의 합(${won(totalDebts)})이 달라요.`)
   }
 
   return {
@@ -273,14 +291,14 @@ export function parseStatus(rows: Cell[][]): StatusResult {
       debts,
       totalAssets,
       totalDebts,
-      netWorth: finance?.fileNet ?? totalAssets - totalDebts,
+      netWorth: totalAssets - totalDebts,
       insurance: (insRows ?? []).map(r => ({
         company: text(r.company), name: text(r.name), status: text(r.status), paid: money(r.paid), start: date(r.start), end: date(r.end),
       })),
       investments: (invRows ?? []).map(r => {
         const principal = money(r.principal)
         const value = money(r.value)
-        const rate = percent(r.rate) ?? (principal > 0 ? Math.round(((value - principal) / principal) * 10000) / 100 : null)
+        const rate = investRate({ principal, value, rate: percent(r.rate) })
         return { kind: text(r.kind), company: text(r.company), name: text(r.name), principal, value, rate, start: date(r.start), end: date(r.end) }
       }),
       loans: (loanRows ?? []).map(r => ({

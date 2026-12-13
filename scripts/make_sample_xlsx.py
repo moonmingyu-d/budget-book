@@ -101,10 +101,11 @@ def build_status(ws) -> None:
     for i, (group, name, amount) in enumerate(debts):
         put(start + i, 6, group); put(start + i, 7, name); put(start + i, 9, amount)
     total_debts = sum(d[2] for d in debts)
-    put(r, 2, "총자산"); ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=4); put(r, 5, total_assets)
-    put(r, 6, "총부채"); ws.merge_cells(start_row=r, start_column=6, end_row=r, end_column=8); put(r, 9, total_debts)
+    # 실제 파일의 총자산·총부채·순자산 칸은 수식이라 저장된 값이 0으로 읽힌다 → 똑같이 0을 넣어 둔다
+    put(r, 2, "총자산"); ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=4); put(r, 5, 0)
+    put(r, 6, "총부채"); ws.merge_cells(start_row=r, start_column=6, end_row=r, end_column=8); put(r, 9, 0)
     put(r + 1, 2, "순자산"); ws.merge_cells(start_row=r + 1, start_column=2, end_row=r + 1, end_column=9)
-    put(r + 2, 2, total_assets - total_debts); ws.merge_cells(start_row=r + 2, start_column=2, end_row=r + 2, end_column=9)
+    put(r + 2, 2, 0); ws.merge_cells(start_row=r + 2, start_column=2, end_row=r + 2, end_column=9)
     r += 4
 
     def table(head, rows, summary):

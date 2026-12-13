@@ -3,9 +3,9 @@ import { readSheet } from 'read-excel-file/node'
 import { describe, expect, it } from 'vitest'
 import { parseLedger, toDateString, toTimeString } from './banksalad'
 import { planImport } from './diff'
-import { breakdown, byDay, expenseByCategory, totals } from './stats'
+import { breakdown, byDay, categoryChoices, expenseByCategory, totals } from './stats'
 import { PasswordRequiredError, WrongPasswordError, readLedger } from './xlsxFile'
-import type { Tx } from './types'
+import { categoryLabel, type Tx } from './types'
 
 const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`../../test/fixtures/${name}`, import.meta.url)))
 const read = (b: Uint8Array, sheet: string) => readSheet(Buffer.from(b), sheet) as Promise<unknown[][]>
@@ -125,5 +125,39 @@ describe('합계', () => {
     expect(expenseByCategory(txs).map(g => [g.name, g.amount])).toEqual([['생활', 20000], ['식사', 15000]])
     expect(breakdown(txs, '생활')).toMatchObject({ by: 'subcategory', groups: [{ name: '생필품', amount: 20000 }] })
     expect(breakdown(txs, '식사')).toMatchObject({ by: 'content', groups: [{ name: '식당', amount: 20000, count: 2 }, { name: '환불', amount: -5000 }] })
+  })
+})
+
+describe('앱에서 바꾼 카테고리', () => {
+  const base = parseLedger([H,
+    row('2026-12-05', '12:00', '지출', '생활', '마켓', -20000, '카드A', '', '생필품'),
+    row('2026-12-06', '12:00', '지출', '식사', '식당', -10000),
+    row('2026-12-07', '12:00', '수입', '급여', '회사', 3000000),
+  ]).txs
+  const edited: Tx[] = base.map(t => (t.content === '마켓' ? { ...t, categoryOverride: '식사' } : t))
+
+  it('합계·카테고리별 집계에 바꾼 카테고리가 쓰인다 (소분류는 미분류로)', () => {
+    expect(expenseByCategory(edited).map(g => [g.name, g.amount])).toEqual([['식사', 30000]])
+    expect(breakdown(edited, '식사').by).toBe('content')
+    expect(categoryLabel(edited.find(t => t.content === '마켓')!)).toBe('식사')
+    expect(categoryLabel(base.find(t => t.content === '마켓')!)).toBe('생활 › 생필품')
+  })
+
+  it('같은 파일을 다시 올려도 바꾼 카테고리 때문에 "바뀐 내역"으로 잡히지 않는다', () => {
+    const plan = planImport(edited, base)
+    expect([plan.added.length, plan.updated.length, plan.removed.length, plan.unchanged]).toEqual([0, 0, 0, 3])
+  })
+
+  it('뱅크샐러드 쪽 카테고리가 바뀌면 "바뀐 내역"이지만 올라가는 값에는 앱 카테고리가 없다', () => {
+    const incoming = parseLedger([H, row('2026-12-05', '12:00', '지출', '쇼핑', '마켓', -20000, '카드A', '', '생필품')]).txs
+    const plan = planImport(edited.filter(t => t.content === '마켓'), incoming)
+    expect(plan.updated).toHaveLength(1)
+    expect(plan.updated[0].categoryOverride).toBeUndefined()
+  })
+
+  it('고르기 목록: 같은 타입에서 쓰인 대분류만, 많이 쓴 순', () => {
+    expect(categoryChoices(base, '지출')).toEqual(['생활', '식사'])
+    expect(categoryChoices(edited, '지출')).toEqual(['식사'])
+    expect(categoryChoices(base, '수입')).toEqual(['급여'])
   })
 })

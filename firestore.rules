@@ -4,6 +4,7 @@ rules_version = '2';
 // - members/{이메일} 문서가 있는 구글 계정만 읽고 쓸 수 있다.
 // - members 는 앱에서 바꿀 수 없다 (Firebase 콘솔에서만 추가/삭제).
 // - 메모는 본인 것만 지울 수 있다. 단, 내역이 지워질 때 함께 지우는 것은 허용.
+// - 내역 삭제·카테고리 변경(categoryOverride)은 두 사람 모두 가능.
 service cloud.firestore {
   match /databases/{database}/documents {
     function isMember() {
@@ -20,7 +21,11 @@ service cloud.firestore {
     match /transactions/{id} {
       allow read, delete: if isMember();
       allow create, update: if isMember()
-        && request.resource.data.keys().hasOnly(['date', 'time', 'month', 'type', 'category', 'subcategory', 'content', 'amount', 'currency', 'payment', 'bsMemo'])
+        && request.resource.data.keys().hasOnly(['date', 'time', 'month', 'type', 'category', 'subcategory', 'content', 'amount', 'currency', 'payment', 'bsMemo', 'categoryOverride'])
+        && (!('categoryOverride' in request.resource.data)
+            || (request.resource.data.categoryOverride is string
+                && request.resource.data.categoryOverride.size() > 0
+                && request.resource.data.categoryOverride.size() <= 30))
         && request.resource.data.date is string
         && request.resource.data.month is string
         && request.resource.data.amount is number;

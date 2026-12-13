@@ -1,5 +1,5 @@
 import { shortPayment, signed } from '../lib/format'
-import type { Member, Memo, Tx } from '../lib/types'
+import { categoryLabel, type Member, type Memo, type Tx } from '../lib/types'
 
 export function MemoLines({ tx, memos, me }: { tx: Tx; memos: Memo[]; me: Member }) {
   if (!tx.bsMemo && memos.length === 0) return null
@@ -27,7 +27,7 @@ export function TxItem({ tx, memos, me, onOpen }: { tx: Tx; memos: Memo[]; me: M
         <span className={amountClass(tx)}>{signed(tx.amount)}</span>
       </div>
       <div className="l2 ellipsis">
-        {tx.type === '이체' ? '이체' : `${tx.category}${tx.subcategory && tx.subcategory !== '미분류' ? ` › ${tx.subcategory}` : ''}`}
+        {categoryLabel(tx)}{tx.categoryOverride && <span title="앱에서 바꾼 카테고리"> ✎</span>}
         {' · '}{shortPayment(tx.payment) || '결제수단 없음'} · {tx.time}
       </div>
       <MemoLines tx={tx} memos={memos} me={me} />

@@ -4,6 +4,7 @@ import { TxSheet } from './components/TxSheet'
 import { fetchMonths, getLastImport, getMember, signIn, signOut, watchMemos } from './data'
 import { auth, configured } from './firebase'
 import { addMonths, monthLabel, todayString } from './lib/dates'
+import { categoryChoices } from './lib/stats'
 import type { Member, Memo, Tx } from './lib/types'
 import { CalendarPage } from './pages/CalendarPage'
 import { CategoryPage } from './pages/CategoryPage'
@@ -109,6 +110,26 @@ function Main({ me }: { me: Member }) {
   const monthTxs = cache.get(month) ?? []
   const windowTxs = useMemo(() => windowMonths.flatMap(m => cache.get(m) ?? []), [windowMonths, cache])
   const openMemos = useMemo(() => (openTx ? memos.filter(m => m.txId === openTx.id) : []), [openTx, memos])
+  const choices = useMemo(() => (openTx ? categoryChoices(windowTxs, openTx.type) : []), [openTx, windowTxs])
+
+  // 카테고리 변경·삭제 후 화면에 바로 반영 (다시 불러오지 않고 들고 있는 목록만 고침)
+  const replaceTx = useCallback((tx: Tx) => {
+    setCache(prev => {
+      const next = new Map(prev)
+      const list = next.get(tx.month)
+      if (list) next.set(tx.month, list.map(t => (t.id === tx.id ? tx : t)))
+      return next
+    })
+    setOpenTx(tx)
+  }, [])
+  const removeTx = useCallback((id: string) => {
+    setCache(prev => {
+      const next = new Map(prev)
+      for (const [m, list] of next) if (list.some(t => t.id === id)) next.set(m, list.filter(t => t.id !== id))
+      return next
+    })
+    setOpenTx(null)
+  }, [])
 
   const changeMonth = (n: number) => { setMonth(m => addMonths(m, n)); setSelectedDay(null); setOpenCategory(null) }
   const onImported = useCallback((lastDate: string) => {
@@ -166,7 +187,7 @@ function Main({ me }: { me: Member }) {
         ))}
       </nav>
 
-      {openTx && <TxSheet tx={openTx} memos={openMemos} me={me} onClose={() => setOpenTx(null)} />}
+      {openTx && <TxSheet tx={openTx} memos={openMemos} me={me} choices={choices} onClose={() => setOpenTx(null)} onChanged={replaceTx} onDeleted={removeTx} />}
     </div>
   )
 }

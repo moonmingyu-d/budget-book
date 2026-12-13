@@ -93,6 +93,9 @@ npm run deploy
 - 겹치는 기간을 다시 올려도 중복되지 않습니다. (날짜·시간·금액·결제수단이 같으면 같은 내역)
 - 뱅크샐러드에서 카테고리·내용·메모를 고친 뒤 다시 올리면 앱에도 반영됩니다. **앱에서 쓴 메모는 그대로 남습니다.**
 - 뱅크샐러드에서 지운 내역은 미리보기에 '삭제 예정'으로 먼저 보여주고, 저장하면 지웁니다.
+- 내역을 누르면 **메모 · 카테고리 변경 · 삭제**를 할 수 있어요. (두 사람 모두 가능)
+  - **카테고리 변경**: 쓰던 대분류에서 고르거나 직접 입력. 앱에서 바꾼 카테고리는 다음에 엑셀을 올려도 유지되고, '되돌리기'로 뱅크샐러드 분류로 돌아갈 수 있어요.
+  - **삭제**: 완전히 지워져요(달린 메모 포함). 단, **같은 기간이 들어 있는 엑셀을 다시 올리면 다시 생겨요.** 영구히 없애려면 뱅크샐러드에서도 지우세요.
 - 카드대금 납부·내 계좌 간 이동 같은 **이체**는 수입·지출 합계에서 빠집니다. 취소·환불(+금액 지출)은 지출에서 차감됩니다.
 
 ---
@@ -120,7 +123,7 @@ npm run sample     # 테스트용 가짜 엑셀 다시 만들기 (python3, openp
 
 **데이터 구조 (Firestore)**
 - `members/{이메일}` `{ name }` — 콘솔에서만 추가
-- `transactions/{고유번호}` 뱅크샐러드 한 줄 (`date, time, month, type, category, subcategory, content, amount, currency, payment, bsMemo`)
+- `transactions/{고유번호}` 뱅크샐러드 한 줄 (`date, time, month, type, category, subcategory, content, amount, currency, payment, bsMemo`) + 앱에서 바꾼 카테고리 `categoryOverride`(선택)
 - `memos/{자동ID}` `{ txId, month, text, authorEmail, authorName, createdAt }` — 내역과 따로 저장해서 다시 올려도 유지
 - `meta/lastImport` 마지막 업로드 정보
 

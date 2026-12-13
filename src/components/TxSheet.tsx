@@ -1,39 +1,86 @@
 import { useState } from 'react'
-import { addMemo, deleteMemo } from '../data'
+import { addMemo, deleteMemo, deleteTx, setCategoryOverride } from '../data'
 import { dayLabel } from '../lib/dates'
 import { signed } from '../lib/format'
-import type { Member, Memo, Tx } from '../lib/types'
+import { categoryOf, subcategoryOf, type Member, type Memo, type Tx } from '../lib/types'
 import { amountClass } from './TxItem'
 
-/** 내역을 누르면 아래에서 올라오는 상세 + 메모 창 */
-export function TxSheet({ tx, memos, me, onClose }: { tx: Tx; memos: Memo[]; me: Member; onClose: () => void }) {
+interface Props {
+  tx: Tx
+  memos: Memo[]
+  me: Member
+  /** 카테고리 고르기 목록 (같은 타입에서 쓰인 대분류) */
+  choices: string[]
+  onClose: () => void
+  onChanged: (tx: Tx) => void
+  onDeleted: (id: string) => void
+}
+
+/** 내역을 누르면 아래에서 올라오는 상세 창: 메모 · 카테고리 변경 · 삭제 */
+export function TxSheet({ tx, memos, me, choices, onClose, onChanged, onDeleted }: Props) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [picking, setPicking] = useState(false)
+  const [custom, setCustom] = useState('')
 
-  async function save() {
-    const value = text
-    if (!value.trim()) return
+  const current = categoryOf(tx)
+  const sub = subcategoryOf(tx)
+  const canChangeCategory = tx.type !== '이체'
+
+  async function run(task: () => Promise<void>, fail: string) {
     setBusy(true)
     setError('')
-    setText('')
     try {
-      await addMemo(tx, value, me)
+      await task()
     } catch {
-      setText(value)
-      setError('저장하지 못했어요. 인터넷 연결을 확인해 주세요.')
+      setError(fail)
     } finally {
       setBusy(false)
     }
   }
 
-  async function remove(m: Memo) {
+  async function save() {
+    const value = text
+    if (!value.trim()) return
+    setText('')
+    await run(async () => {
+      try {
+        await addMemo(tx, value, me)
+      } catch (e) {
+        setText(value)
+        throw e
+      }
+    }, '저장하지 못했어요. 인터넷 연결을 확인해 주세요.')
+  }
+
+  async function removeMemo(m: Memo) {
     if (!confirm('이 메모를 지울까요?')) return
-    try {
-      await deleteMemo(m.id)
-    } catch {
-      setError('지우지 못했어요.')
-    }
+    await run(() => deleteMemo(m.id), '지우지 못했어요.')
+  }
+
+  async function changeCategory(next: string | null) {
+    const name = next?.trim() || null
+    // 뱅크샐러드 분류와 같은 걸 고르면 '되돌리기'와 같다
+    const override = name && name !== tx.category ? name : null
+    await run(async () => {
+      await setCategoryOverride(tx, override)
+      const updated: Tx = { ...tx }
+      if (override) updated.categoryOverride = override
+      else delete updated.categoryOverride
+      onChanged(updated)
+      setPicking(false)
+      setCustom('')
+    }, '카테고리를 바꾸지 못했어요. 인터넷 연결을 확인해 주세요.')
+  }
+
+  async function removeTx() {
+    const memoNote = memos.length ? `\n이 내역에 달린 메모 ${memos.length}개도 함께 지워져요.` : ''
+    if (!confirm(`이 내역을 삭제할까요?${memoNote}\n\n같은 기간의 엑셀을 다시 올리면 다시 생겨요.`)) return
+    await run(async () => {
+      await deleteTx(tx)
+      onDeleted(tx.id)
+    }, '삭제하지 못했어요. 인터넷 연결을 확인해 주세요.')
   }
 
   return (
@@ -44,8 +91,39 @@ export function TxSheet({ tx, memos, me, onClose }: { tx: Tx; memos: Memo[]; me:
           <span className="ellipsis">{tx.content || '(내용 없음)'}</span>
           <span className={amountClass(tx)}>{signed(tx.amount)}원</span>
         </div>
-        <div className="l2">{dayLabel(tx.date)} {tx.time} · {tx.type}{tx.type !== '이체' && ` · ${tx.category}${tx.subcategory !== '미분류' ? ` › ${tx.subcategory}` : ''}`}</div>
+        <div className="l2">{dayLabel(tx.date)} {tx.time} · {tx.type}</div>
         <div className="l2">{tx.payment || '결제수단 없음'}</div>
+
+        {canChangeCategory && (
+          <div className="cat-box">
+            <div className="cat-row">
+              <span className="k">카테고리</span>
+              <b>{current}{sub !== '미분류' && ` › ${sub}`}</b>
+              {!picking && <button className="link" disabled={busy} onClick={() => setPicking(true)}>변경</button>}
+            </div>
+            {tx.categoryOverride && !picking && (
+              <div className="cat-row sub-note">
+                <span>뱅크샐러드 분류: {tx.category}</span>
+                <button className="link" disabled={busy} onClick={() => changeCategory(null)}>되돌리기</button>
+              </div>
+            )}
+            {picking && (
+              <>
+                <div className="chips" style={{ marginTop: 8 }}>
+                  {choices.map(c => (
+                    <button key={c} className={c === current ? 'chip on' : 'chip'} disabled={busy} onClick={() => changeCategory(c)}>{c}</button>
+                  ))}
+                </div>
+                <form className="cat-custom" onSubmit={e => { e.preventDefault(); if (custom.trim()) changeCategory(custom) }}>
+                  <input className="input" maxLength={30} placeholder="새 카테고리 직접 입력" value={custom} onChange={e => setCustom(e.target.value)} />
+                  <button className="btn small" disabled={busy || !custom.trim()}>적용</button>
+                </form>
+                <button className="link" onClick={() => { setPicking(false); setCustom('') }}>취소</button>
+                <div className="note" style={{ margin: '4px 0 0' }}>앱에서 바꾼 카테고리는 다음 달 엑셀을 올려도 유지돼요.</div>
+              </>
+            )}
+          </div>
+        )}
 
         <div className="memo-list">
           {tx.bsMemo && <div className="memo-row"><b className="who-bs">뱅샐 메모</b><span>{tx.bsMemo}</span></div>}
@@ -53,7 +131,7 @@ export function TxSheet({ tx, memos, me, onClose }: { tx: Tx; memos: Memo[]; me:
             <div className="memo-row" key={m.id}>
               <b className={m.authorEmail === me.email ? 'who-me' : 'who-other'}>{m.authorEmail === me.email ? '나' : m.authorName}</b>
               <span>{m.text}</span>
-              {m.authorEmail === me.email && <button className="link" onClick={() => remove(m)}>지우기</button>}
+              {m.authorEmail === me.email && <button className="link" onClick={() => removeMemo(m)}>지우기</button>}
             </div>
           ))}
           {!tx.bsMemo && memos.length === 0 && <div className="empty-small">아직 메모가 없어요.</div>}
@@ -64,9 +142,9 @@ export function TxSheet({ tx, memos, me, onClose }: { tx: Tx; memos: Memo[]; me:
           value={text} onChange={e => setText(e.target.value)}
         />
         {error && <div className="error">{error}</div>}
-        <button className="btn" disabled={busy || !text.trim()} onClick={save}>{busy ? '저장 중…' : `저장 · '${me.name}'(으)로 표시돼요`}</button>
+        <button className="btn" disabled={busy || !text.trim()} onClick={save}>{`메모 저장 · '${me.name}'(으)로 표시돼요`}</button>
         <button className="btn ghost" onClick={onClose}>닫기</button>
-        <div className="note">카테고리는 뱅크샐러드에서 고치고 다시 올리면 반영돼요. 여기서 쓴 메모는 다시 올려도 그대로 남아요.</div>
+        <button className="btn danger" disabled={busy} onClick={removeTx}>이 내역 삭제</button>
       </div>
     </div>
   )

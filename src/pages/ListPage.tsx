@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { TxItem } from '../components/TxItem'
 import { dayLabel } from '../lib/dates'
-import type { Member, Memo, Tx } from '../lib/types'
+import { categoryOf, subcategoryOf, type Member, type Memo, type Tx } from '../lib/types'
 
 export interface ListFilter {
   q: string
@@ -29,10 +29,10 @@ export function ListPage({ txs, memos, me, filter, onFilter, onOpen }: Props) {
     const q = filter.q.trim().toLowerCase()
     return txs
       .filter(t => !filter.type || t.type === filter.type)
-      .filter(t => !filter.category || t.category === filter.category)
+      .filter(t => !filter.category || categoryOf(t) === filter.category)
       .filter(t => {
         if (!q) return true
-        const hay = [t.content, t.category, t.subcategory, t.payment, t.bsMemo, ...(memoMap.get(t.id) ?? []).map(m => m.text)].join(' ').toLowerCase()
+        const hay = [t.content, categoryOf(t), subcategoryOf(t), t.payment, t.bsMemo, ...(memoMap.get(t.id) ?? []).map(m => m.text)].join(' ').toLowerCase()
         return hay.includes(q)
       })
       .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time))

@@ -2,7 +2,7 @@ import {
   GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut as fbSignOut, type User,
 } from 'firebase/auth'
 import {
-  addDoc, collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, query, where, writeBatch,
+  addDoc, collection, deleteDoc, deleteField, doc, getDoc, updateDoc, getDocs, onSnapshot, query, where, writeBatch,
   type DocumentReference,
 } from 'firebase/firestore'
 import { auth, db } from './firebase'
@@ -84,11 +84,16 @@ export async function memosOf(txIds: string[]): Promise<Memo[]> {
 
 /** 업로드 계획을 실제로 저장. Firestore는 한 번에 500건까지라 나눠서 쓴다. */
 export async function applyImport(plan: ImportPlan, member: Member, onProgress?: (done: number, total: number) => void) {
-  type Op = { kind: 'set'; ref: DocumentReference; data: object } | { kind: 'delete'; ref: DocumentReference }
+  type Op = { kind: 'set'; ref: DocumentReference; data: object; merge?: boolean } | { kind: 'delete'; ref: DocumentReference }
   const ops: Op[] = []
-  for (const t of [...plan.added, ...plan.updated]) {
-    const { id, ...data } = t
+  for (const t of plan.added) {
+    const { id, categoryOverride: _ignored, ...data } = t
     ops.push({ kind: 'set', ref: doc(txCol, id), data })
+  }
+  for (const t of plan.updated) {
+    // 뱅크샐러드 항목만 덮어쓰고, 앱에서 바꾼 카테고리(categoryOverride)는 그대로 둔다
+    const { id, categoryOverride: _ignored, ...data } = t
+    ops.push({ kind: 'set', ref: doc(txCol, id), data, merge: true })
   }
   if (plan.removed.length) {
     for (const t of plan.removed) ops.push({ kind: 'delete', ref: doc(txCol, t.id) })
@@ -103,12 +108,25 @@ export async function applyImport(plan: ImportPlan, member: Member, onProgress?:
   for (let i = 0; i < ops.length; i += 450) {
     const batch = writeBatch(db)
     for (const op of ops.slice(i, i + 450)) {
-      if (op.kind === 'set') batch.set(op.ref, op.data)
+      if (op.kind === 'set') batch.set(op.ref, op.data, { merge: op.merge ?? false })
       else batch.delete(op.ref)
     }
     await batch.commit()
     onProgress?.(Math.min(i + 450, ops.length), ops.length)
   }
+}
+
+/** 앱에서 카테고리 바꾸기. null 이면 뱅크샐러드 분류로 되돌린다. */
+export async function setCategoryOverride(tx: Tx, category: string | null) {
+  await updateDoc(doc(txCol, tx.id), { categoryOverride: category ? category.trim() : deleteField() })
+}
+
+/** 내역 완전 삭제 (달린 앱 메모도 함께). 같은 기간 엑셀을 다시 올리면 다시 생긴다. */
+export async function deleteTx(tx: Tx) {
+  const batch = writeBatch(db)
+  batch.delete(doc(txCol, tx.id))
+  for (const m of await memosOf([tx.id])) batch.delete(doc(db, 'memos', m.id))
+  await batch.commit()
 }
 
 // ── 메모 ────────────────────────────────────────────────

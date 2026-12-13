@@ -20,6 +20,21 @@ export interface Tx {
   payment: string
   /** 뱅크샐러드에서 적은 메모 */
   bsMemo: string
+  /** 앱에서 바꾼 대분류. 있으면 뱅크샐러드 분류(category)보다 우선하고, 다시 올려도 유지된다. */
+  categoryOverride?: string
+}
+
+/** 화면·합계에 쓰는 대분류 (앱에서 바꾼 게 있으면 그것) */
+export const categoryOf = (t: Tx) => t.categoryOverride || t.category
+
+/** 앱에서 대분류를 바꿨으면 뱅크샐러드 소분류는 맞지 않으므로 '미분류'로 본다 */
+export const subcategoryOf = (t: Tx) => (t.categoryOverride ? '미분류' : t.subcategory || '미분류')
+
+/** '식사 › 외식' 처럼 표시용 */
+export function categoryLabel(t: Tx): string {
+  if (t.type === '이체') return '이체'
+  const sub = subcategoryOf(t)
+  return `${categoryOf(t)}${sub !== '미분류' ? ` › ${sub}` : ''}`
 }
 
 /** 앱에서 두 사람이 남기는 메모 */

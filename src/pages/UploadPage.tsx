@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { applyImport, fetchDateRange, getLastImport, memosOf, type LastImport } from '../data'
+import { applyImport, fetchDateRange, getLastImport, memosOf, saveSnapshot, type LastImport } from '../data'
 import { LedgerFormatError } from '../lib/banksalad'
 import { dayLabel } from '../lib/dates'
 import { planImport, type ImportPlan } from '../lib/diff'
-import { signed } from '../lib/format'
+import { manwon, signed } from '../lib/format'
+import type { StatusResult } from '../lib/status'
 import type { Member, Tx } from '../lib/types'
-import { PasswordRequiredError, WrongPasswordError, isEncrypted, readLedger } from '../lib/xlsxFile'
+import { PasswordRequiredError, WrongPasswordError, isEncrypted, readWorkbook } from '../lib/xlsxFile'
 
 // 엑셀 읽기 도구는 업로드할 때만 불러온다 (첫 화면을 빠르게)
 const read = async (b: Uint8Array, sheet: string) =>
@@ -15,12 +16,12 @@ type Step =
   | { kind: 'idle' }
   | { kind: 'password'; bytes: Uint8Array; name: string; wrong?: boolean }
   | { kind: 'reading'; name: string }
-  | { kind: 'preview'; name: string; plan: ImportPlan; skipped: number; removedMemoCount: number }
+  | { kind: 'preview'; name: string; plan: ImportPlan; skipped: number; removedMemoCount: number; status: StatusResult }
   | { kind: 'saving'; done: number; total: number }
-  | { kind: 'done'; plan: ImportPlan }
+  | { kind: 'done'; plan: ImportPlan; assetDate: string | null }
   | { kind: 'error'; message: string }
 
-export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDate: string) => void }) {
+export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDate: string, go: 'calendar' | 'asset') => void }) {
   const [step, setStep] = useState<Step>({ kind: 'idle' })
   const [password, setPassword] = useState('')
   const [last, setLast] = useState<LastImport | null>(null)
@@ -45,13 +46,13 @@ export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDa
   async function parse(bytes: Uint8Array, pw: string, name: string) {
     setStep({ kind: 'reading', name })
     try {
-      const { txs, skipped } = await readLedger(bytes, pw, read)
+      const { ledger: { txs, skipped }, status } = await readWorkbook(bytes, pw, read)
       if (txs.length === 0) throw new LedgerFormatError('가계부 내역이 비어 있어요.')
       const dates = txs.map(t => t.date).sort()
       const existing = await fetchDateRange(dates[0], dates[dates.length - 1])
       const plan = planImport(existing, txs)
       const removedMemoCount = plan.removed.length ? (await memosOf(plan.removed.map(t => t.id))).length : 0
-      setStep({ kind: 'preview', name, plan, skipped: skipped.length, removedMemoCount })
+      setStep({ kind: 'preview', name, plan, skipped: skipped.length, removedMemoCount, status })
     } catch (e) {
       if (e instanceof WrongPasswordError || e instanceof PasswordRequiredError) setStep({ kind: 'password', bytes, name, wrong: e instanceof WrongPasswordError })
       else if (e instanceof LedgerFormatError) setStep({ kind: 'error', message: e.message })
@@ -61,11 +62,12 @@ export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDa
     }
   }
 
-  async function save(plan: ImportPlan) {
+  async function save(plan: ImportPlan, status: StatusResult) {
     setStep({ kind: 'saving', done: 0, total: 1 })
     try {
-      await applyImport(plan, me, (done, total) => setStep({ kind: 'saving', done, total }))
-      setStep({ kind: 'done', plan })
+      if (changes(plan) > 0) await applyImport(plan, me, (done, total) => setStep({ kind: 'saving', done, total }))
+      const assetDate = status.data ? await saveSnapshot(status.data, me) : null
+      setStep({ kind: 'done', plan, assetDate })
     } catch {
       setStep({ kind: 'error', message: '저장하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요. (같은 파일을 다시 올려도 중복되지 않아요)' })
     }
@@ -120,11 +122,13 @@ export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDa
             )}
             {step.skipped > 0 && <div className="note">읽지 못한 줄 {step.skipped}개는 건너뛰었어요.</div>}
           </div>
-          {changes(step.plan) > 0
-            ? <button className="btn" onClick={() => save(step.plan)}>
-                {[step.plan.added.length && `${step.plan.added.length}건 추가`, step.plan.updated.length && `${step.plan.updated.length}건 수정`, step.plan.removed.length && `${step.plan.removed.length}건 삭제`].filter(Boolean).join(' · ')}
+          <AssetPreview status={step.status} />
+          {changes(step.plan) > 0 || step.status.data
+            ? <button className="btn" onClick={() => save(step.plan, step.status)}>
+                {[step.plan.added.length && `${step.plan.added.length}건 추가`, step.plan.updated.length && `${step.plan.updated.length}건 수정`, step.plan.removed.length && `${step.plan.removed.length}건 삭제`, step.status.data && (changes(step.plan) ? '자산 저장' : '자산 현황 저장')].filter(Boolean).join(' · ')}
               </button>
             : <div className="card center">바뀐 내용이 없어요. 이미 최신 상태예요.</div>}
+          {changes(step.plan) === 0 && step.status.data && <div className="note center">가계부 내역은 바뀐 내용이 없어요. 자산 현황만 저장해요.</div>}
           <button className="btn ghost" onClick={reset}>취소</button>
         </>
       )}
@@ -134,15 +138,40 @@ export function UploadPage({ me, onImported }: { me: Member; onImported: (lastDa
       {step.kind === 'done' && (
         <div className="card center">
           ✅ 저장했어요<br />
-          <small>추가 {step.plan.added.length} · 수정 {step.plan.updated.length} · 삭제 {step.plan.removed.length}</small>
-          <button className="btn" onClick={() => { onImported(step.plan.range.to); reset() }}>달력에서 보기</button>
+          <small>가계부 추가 {step.plan.added.length} · 수정 {step.plan.updated.length} · 삭제 {step.plan.removed.length}</small>
+          {step.assetDate && <><br /><small>자산 현황: {step.assetDate} 기준으로 기록</small></>}
+          <button className="btn" onClick={() => { onImported(step.plan.range.to, 'calendar'); reset() }}>달력에서 보기</button>
+          {step.assetDate && <button className="btn ghost" onClick={() => { onImported(step.plan.range.to, 'asset'); reset() }}>자산 보기</button>}
         </div>
       )}
 
       <div className="note">
-        파일은 이 폰 안에서만 열고, '가계부 내역' 시트의 거래 내역만 저장해요. 비밀번호·원본 파일은 저장하지 않고, '뱅샐현황' 시트(고객정보·자산·대출 등)는 가져오지 않아요.
+        파일은 이 폰 안에서만 열어요. '가계부 내역'의 거래 내역과 '뱅샐현황'의 재무·보험·투자·대출 현황, 신용점수만 저장해요. 이름·이메일 같은 고객정보와 현금흐름표, 비밀번호·원본 파일은 저장하지 않아요.
         {last && <><br />마지막 업로드: {new Date(last.at).toLocaleDateString('ko-KR')} · {last.byName} · {last.from} ~ {last.to}</>}
       </div>
     </>
+  )
+}
+
+/** '뱅샐현황'에서 읽은 내용. 처음 올릴 때 엑셀과 숫자가 같은지 확인하는 용도. */
+function AssetPreview({ status }: { status: StatusResult }) {
+  const d = status.data
+  return (
+    <div className="card asset-preview">
+      <h3>자산 현황 ('뱅샐현황' 시트)</h3>
+      {d && (
+        <>
+          <div className="stat"><span>순자산</span><b>{manwon(d.netWorth)}원</b></div>
+          <div className="stat"><span>총자산 · 항목 {d.assets.length}개</span><b>{manwon(d.totalAssets)}</b></div>
+          <div className="stat"><span>총부채 · 항목 {d.debts.length}개</span><b>{manwon(d.totalDebts)}</b></div>
+          <div className="stat"><span>투자 {d.investments.length}개 · 평가금액</span><b>{manwon(d.investments.reduce((t, x) => t + x.value, 0))}</b></div>
+          <div className="stat"><span>대출 {d.loans.length}개 · 남은 금액</span><b>{manwon(d.loans.reduce((t, x) => t + x.balance, 0))}</b></div>
+          <div className="stat"><span>보험</span><b>{d.insurance.length}개</b></div>
+          <div className="stat"><span>신용점수</span><b>{d.creditScore ?? '없음'}</b></div>
+        </>
+      )}
+      {status.warnings.map(w => <div key={w} className="error">{w}</div>)}
+      {d && <div className="note">엑셀의 '뱅샐현황'과 숫자가 같은지 한 번 확인해 주세요. 오늘 날짜 기준으로 기록되고, 같은 날 다시 올리면 덮어써요.</div>}
+    </div>
   )
 }

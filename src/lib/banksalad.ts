@@ -1,6 +1,6 @@
 import type { Tx } from './types'
 
-/** 뱅크샐러드 엑셀에서 읽는 시트. 다른 시트(뱅샐현황)는 읽지 않는다. */
+/** 뱅크샐러드 엑셀의 거래 내역 시트. ('뱅샐현황' 시트는 status.ts 에서 따로 읽는다) */
 export const LEDGER_SHEET = '가계부 내역'
 
 export const COLUMNS = ['날짜', '시간', '타입', '대분류', '소분류', '내용', '금액', '화폐', '결제수단', '메모'] as const

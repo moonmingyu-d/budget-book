@@ -2,11 +2,13 @@ import {
   GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut as fbSignOut, type User,
 } from 'firebase/auth'
 import {
-  addDoc, collection, deleteDoc, deleteField, doc, getDoc, updateDoc, getDocs, onSnapshot, query, where, writeBatch,
+  addDoc, collection, deleteDoc, deleteField, doc, getDoc, updateDoc, getDocs, limit, onSnapshot, orderBy, query, setDoc, where, writeBatch,
   type DocumentReference,
 } from 'firebase/firestore'
 import { auth, db } from './firebase'
+import { todayString } from './lib/dates'
 import type { ImportPlan } from './lib/diff'
+import type { StatusData } from './lib/status'
 import type { Member, Memo, Tx } from './lib/types'
 
 // ── 로그인 ───────────────────────────────────────────────
@@ -158,3 +160,28 @@ export const deleteMemo = (id: string) => deleteDoc(doc(db, 'memos', id))
 export const updateMemo = (id: string, text: string) =>
   updateDoc(doc(db, 'memos', id), { text: text.trim(), editedAt: Date.now() })
 
+
+// ── 자산 ('뱅샐현황' 시트) ───────────────────────────────
+/** 업로드한 날 하루에 하나. 같은 날 다시 올리면 덮어쓴다. 쌓인 기록으로 순자산 추이를 그린다. */
+export interface Snapshot extends StatusData {
+  /** 업로드한 날 (기준일) 2026-12-13 */
+  date: string
+  at: number
+  byName: string
+}
+
+export async function saveSnapshot(data: StatusData, member: Member): Promise<string> {
+  const date = todayString()
+  const snap: Snapshot = { ...data, date, at: Date.now(), byName: member.name }
+  await setDoc(doc(db, 'snapshots', date), snap)
+  return date
+}
+
+/** 최근 기록(최신순)을 실시간으로 받는다 */
+export function watchSnapshots(cb: (list: Snapshot[]) => void, onError: (e: Error) => void) {
+  return onSnapshot(
+    query(collection(db, 'snapshots'), orderBy('date', 'desc'), limit(40)),
+    snap => cb(snap.docs.map(d => d.data() as Snapshot)),
+    onError,
+  )
+}

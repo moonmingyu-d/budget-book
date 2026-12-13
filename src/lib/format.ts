@@ -31,3 +31,18 @@ export function compact(n: number): string {
   if (abs < 1e8) return `${sign}${(Math.round(abs / 1e3) / 10).toString()}만`
   return `${sign}${(Math.round(abs / 1e7) / 10).toString()}억`
 }
+
+/**
+ * 큰 금액을 억·만 단위로: 312,400,000 → '3억 1,240만' / 24,800,000 → '2,480만' / 9,800 → '9,800'
+ * (만 원 아래는 반올림)
+ */
+export function manwon(n: number): string {
+  const sign = n < 0 ? '-' : ''
+  const abs = Math.abs(n)
+  if (abs < 1e4) return sign + won(abs)
+  const man = Math.round(abs / 1e4)
+  const eok = Math.floor(man / 1e4)
+  const rest = man % 1e4
+  if (!eok) return `${sign}${won(rest)}만`
+  return `${sign}${eok}억${rest ? ` ${won(rest)}만` : ''}`
+}

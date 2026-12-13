@@ -168,3 +168,14 @@ describe('달력용 짧은 금액', async () => {
     expect(compact(n)).toBe(s)
   })
 })
+
+describe('억·만 표기', async () => {
+  const { manwon } = await import('./format')
+  it('큰 금액을 읽기 쉽게', () => {
+    expect(manwon(312400000)).toBe('3억 1,240만')
+    expect(manwon(300000000)).toBe('3억')
+    expect(manwon(24800000)).toBe('2,480만')
+    expect(manwon(9800)).toBe('9,800')
+    expect(manwon(-336500000)).toBe('-3억 3,650만')
+  })
+})

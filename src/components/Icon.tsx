@@ -27,6 +27,14 @@ const PATHS = {
       <path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" strokeWidth="2.8" />
     </>
   ),
+  asset: (
+    <>
+      <path d="M16.5 6V4.6a1.2 1.2 0 0 0-1.5-1.2L5 6" />
+      <rect x="3.5" y="6" width="17" height="14" rx="2.5" />
+      <path d="M20.5 10.5h-4a2.5 2.5 0 0 0 0 5h4" />
+      <path d="M16.5 13h.01" strokeWidth="2.6" />
+    </>
+  ),
   upload: (
     <>
       <path d="M12 15V4M7.5 8.5 12 4l4.5 4.5" />

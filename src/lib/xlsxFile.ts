@@ -1,4 +1,5 @@
 import { LEDGER_SHEET, LedgerFormatError, parseLedger, type ParseResult } from './banksalad'
+import { STATUS_SHEET, parseStatus, type StatusResult } from './status'
 
 export class PasswordRequiredError extends Error {}
 export class WrongPasswordError extends Error {}
@@ -28,17 +29,17 @@ async function decrypt(bytes: Uint8Array, password: string): Promise<Uint8Array>
   }
 }
 
-/**
- * 엑셀 파일에서 '가계부 내역' 시트만 읽는다.
- * '뱅샐현황' 시트(고객정보·재무·보험·투자·대출)는 읽지 않는다.
- */
-export async function readLedger(bytes: Uint8Array, password: string, readSheet: ReadSheet): Promise<ParseResult> {
+/** 비밀번호가 걸려 있으면 풀고, xlsx 가 맞는지 확인한다 */
+async function open(bytes: Uint8Array, password: string): Promise<Uint8Array> {
   if (isEncrypted(bytes)) {
     if (!password) throw new PasswordRequiredError('이 파일은 비밀번호가 걸려 있어요.')
-    bytes = await decrypt(bytes, password)
-  } else if (!isZip(bytes)) {
-    throw new LedgerFormatError('엑셀(.xlsx) 파일이 아니에요.')
+    return decrypt(bytes, password)
   }
+  if (!isZip(bytes)) throw new LedgerFormatError('엑셀(.xlsx) 파일이 아니에요.')
+  return bytes
+}
+
+async function ledgerOf(bytes: Uint8Array, readSheet: ReadSheet): Promise<ParseResult> {
   let rows: unknown[][]
   try {
     rows = await readSheet(bytes, LEDGER_SHEET)
@@ -46,4 +47,31 @@ export async function readLedger(bytes: Uint8Array, password: string, readSheet:
     throw new LedgerFormatError(`'${LEDGER_SHEET}' 시트를 찾지 못했어요. 뱅크샐러드에서 내보낸 파일이 맞는지 확인해 주세요.`)
   }
   return parseLedger(rows as Parameters<typeof parseLedger>[0])
+}
+
+/** 엑셀 파일에서 '가계부 내역' 시트만 읽는다. */
+export async function readLedger(bytes: Uint8Array, password: string, readSheet: ReadSheet): Promise<ParseResult> {
+  return ledgerOf(await open(bytes, password), readSheet)
+}
+
+export interface WorkbookResult {
+  ledger: ParseResult
+  /** '뱅샐현황' 시트. 시트가 없거나 모양을 못 알아보면 data 가 null (가계부 내역은 그대로 저장 가능) */
+  status: StatusResult
+}
+
+/**
+ * '가계부 내역'과 '뱅샐현황'을 함께 읽는다.
+ * '뱅샐현황'에서는 재무·보험·투자·대출과 신용점수만 꺼낸다 (이름·이메일·현금흐름표는 읽지 않음).
+ */
+export async function readWorkbook(bytes: Uint8Array, password: string, readSheet: ReadSheet): Promise<WorkbookResult> {
+  const plain = await open(bytes, password)
+  const ledger = await ledgerOf(plain, readSheet)
+  let rows: unknown[][]
+  try {
+    rows = await readSheet(plain, STATUS_SHEET)
+  } catch {
+    return { ledger, status: { data: null, warnings: [`'${STATUS_SHEET}' 시트가 없어서 자산 정보는 저장하지 않아요.`] } }
+  }
+  return { ledger, status: parseStatus(rows as Parameters<typeof parseStatus>[0]) }
 }

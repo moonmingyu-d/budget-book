@@ -5,6 +5,7 @@ rules_version = '2';
 // - members 는 앱에서 바꿀 수 없다 (Firebase 콘솔에서만 추가/삭제).
 // - 메모는 본인 것만 고치거나 지울 수 있다. 단, 내역이 지워질 때 함께 지우는 것은 허용.
 // - 내역 삭제·카테고리 변경(categoryOverride)은 두 사람 모두 가능.
+// - snapshots: '뱅샐현황' 시트에서 읽은 자산 기록 (업로드한 날마다 하나). 정해진 항목만 저장 가능.
 service cloud.firestore {
   match /databases/{database}/documents {
     function isMember() {
@@ -50,6 +51,25 @@ service cloud.firestore {
       allow delete: if isMember()
         && (resource.data.authorEmail == request.auth.token.email
             || !existsAfter(/databases/$(database)/documents/transactions/$(resource.data.txId)));
+    }
+
+    match /snapshots/{date} {
+      allow read, delete: if isMember();
+      allow create, update: if isMember()
+        && date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.keys().hasOnly(['date', 'at', 'byName', 'creditScore', 'assets', 'debts', 'totalAssets', 'totalDebts', 'netWorth', 'insurance', 'investments', 'loans'])
+        && request.resource.data.date == date
+        && request.resource.data.at is number
+        && request.resource.data.byName is string
+        && (request.resource.data.get('creditScore', null) == null || request.resource.data.creditScore is number)
+        && request.resource.data.totalAssets is number
+        && request.resource.data.totalDebts is number
+        && request.resource.data.netWorth is number
+        && request.resource.data.assets is list && request.resource.data.assets.size() <= 500
+        && request.resource.data.debts is list && request.resource.data.debts.size() <= 200
+        && request.resource.data.insurance is list && request.resource.data.insurance.size() <= 200
+        && request.resource.data.investments is list && request.resource.data.investments.size() <= 500
+        && request.resource.data.loans is list && request.resource.data.loans.size() <= 200;
     }
 
     match /meta/{id} {

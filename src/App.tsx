@@ -7,18 +7,20 @@ import { auth, configured } from './firebase'
 import { addMonths, monthLabel, todayString } from './lib/dates'
 import { categoryChoices } from './lib/stats'
 import type { Member, Memo, Tx } from './lib/types'
+import { AssetPage } from './pages/AssetPage'
 import { CalendarPage } from './pages/CalendarPage'
 import { CategoryPage } from './pages/CategoryPage'
 import { ListPage, type ListFilter } from './pages/ListPage'
 import { SummaryPage } from './pages/SummaryPage'
 import { UploadPage } from './pages/UploadPage'
 
-type Tab = 'calendar' | 'summary' | 'category' | 'list' | 'upload'
+type Tab = 'calendar' | 'summary' | 'category' | 'list' | 'asset' | 'upload'
 const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: 'calendar', label: '달력', icon: 'calendar' },
   { id: 'summary', label: '요약', icon: 'summary' },
   { id: 'category', label: '카테고리', icon: 'category' },
   { id: 'list', label: '내역', icon: 'list' },
+  { id: 'asset', label: '자산', icon: 'asset' },
   { id: 'upload', label: '업로드', icon: 'upload' },
 ]
 
@@ -118,18 +120,20 @@ function Main({ me }: { me: Member }) {
 
   const goMonth = (m: string) => { setMonth(m); setSelectedDay(null); setOpenCategory(null) }
   const changeMonth = (n: number) => goMonth(addMonths(month, n))
-  const onImported = (lastDate: string) => { goMonth(lastDate.slice(0, 7)); setTab('calendar') }
+  const onImported = (lastDate: string, go: 'calendar' | 'asset') => { goMonth(lastDate.slice(0, 7)); setTab(go) }
+  /** 달을 고르는 화면이 아닌 탭 (자산은 '기준일' 하나만 있음) */
+  const noMonth = tab === 'upload' || tab === 'asset'
 
   const title = TABS.find(t => t.id === tab)!.label
   // 달력은 내역이 없는 달에도 그대로 보여준다 (밀어서 다른 달로 갈 수 있게)
-  const empty = loaded && monthTxs.length === 0 && tab !== 'upload' && tab !== 'calendar'
+  const empty = loaded && monthTxs.length === 0 && !noMonth && tab !== 'calendar'
 
   return (
     <div className="app">
       <header className="top">
         <div className="t">
           <span className="title">{tab === 'calendar' ? '우리집 가계부' : tab === 'upload' ? '엑셀 올리기' : title}</span>
-          {tab !== 'upload' && (
+          {!noMonth && (
             <span className="month">
               {month !== thisMonth && <button className="today" onClick={() => goMonth(thisMonth)}>이번 달</button>}
               <button className="arrow" aria-label="이전 달" onClick={() => changeMonth(-1)}>‹</button>
@@ -143,7 +147,7 @@ function Main({ me }: { me: Member }) {
 
       <main className="body">
         {error && <div className="error card">{error}</div>}
-        {!loaded && tab !== 'upload' && tab !== 'calendar' && <div className="empty">불러오는 중…</div>}
+        {!loaded && !noMonth && tab !== 'calendar' && <div className="empty">불러오는 중…</div>}
         {empty && (
           <div className="empty">
             {monthLabel(month)} 내역이 없어요.
@@ -158,6 +162,7 @@ function Main({ me }: { me: Member }) {
             {tab === 'list' && <ListPage txs={monthTxs} memos={memos} me={me} filter={filter} onFilter={setFilter} onOpen={t => setOpenId(t.id)} />}
           </>
         )}
+        {tab === 'asset' && <AssetPage onUpload={() => setTab('upload')} />}
         {tab === 'upload' && <UploadPage me={me} onImported={onImported} />}
       </main>
 
